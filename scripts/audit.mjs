@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Shopify theme audit. Node 18+, no dependencies. Reads the theme; never writes to it.
-import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { findThemeRoot, Theme } from './lib/theme.mjs';
+import { themeCheck } from './lib/theme-check.mjs';
 import { runSourceChecks } from './lib/source-checks.mjs';
 import { runLiveChecks } from './lib/live-checks.mjs';
 import { buildResult, compare, toMarkdown } from './lib/report.mjs';
@@ -59,19 +59,14 @@ export function explain(id) {
   return parts.map((p) => p.join('\n').replace(/\n+---\s*$/, '').trimEnd()).join('\n\n');
 }
 
-function runThemeCheck(root) {
+async function runThemeCheck(root) {
   const covered = new Set(['ParserBlockingScript', 'DeprecatedFilter', 'DeprecatedTag', 'ImgWidthAndHeight', 'DeprecateLazysizes', 'DeprecateBgsizes']);
-  return new Promise((done) => {
-    execFile('shopify', ['theme', 'check', '--path', root, '--output', 'json', '--no-color'], { maxBuffer: 1e8, timeout: 180_000 }, (error, stdout) => {
-      if (error?.code === 'ENOENT') return done({ ran: false, reason: 'the Shopify CLI is not installed.' });
-      let report;
-      try { report = JSON.parse(stdout.slice(stdout.indexOf('['))); } catch { return done({ ran: false, reason: 'the Shopify CLI returned no readable result.' }); }
-      const all = report.flatMap((r) => r.offenses.map((o) => ({ file: relative(root, r.path), line: o.start_row + 1, check: o.check, severity: o.severity, message: o.message })));
-      const own = all.filter((o) => !covered.has(o.check));
-      const errors = own.filter((o) => o.severity === 'error');
-      done({ ran: true, errors: errors.length, warnings: own.length - errors.length, overlap: all.length - own.length, top: errors.slice(0, 10) });
-    });
-  });
+  let all;
+  try { all = await themeCheck(root); } catch { return { ran: false, reason: 'the Shopify CLI returned no readable result.' }; }
+  if (!all) return { ran: false, reason: 'the Shopify CLI is not installed.' };
+  const own = all.filter((o) => !covered.has(o.check));
+  const errors = own.filter((o) => o.severity === 'error');
+  return { ran: true, errors: errors.length, warnings: own.length - errors.length, overlap: all.length - own.length, top: errors.slice(0, 10) };
 }
 
 function readIgnore(root, notes) {

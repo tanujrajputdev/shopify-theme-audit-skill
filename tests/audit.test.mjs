@@ -12,6 +12,7 @@ import { buildResult, compare } from '../scripts/lib/report.mjs';
 import { blockingRule, parseRobots } from '../scripts/lib/robots.mjs';
 import { runSourceChecks } from '../scripts/lib/source-checks.mjs';
 import { Theme } from '../scripts/lib/theme.mjs';
+import { parseThemeCheck } from '../scripts/lib/theme-check.mjs';
 import { BROKEN, BROKEN_EXPECTED, CLEAN, writeTheme } from './themes.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -172,4 +173,15 @@ test('counts only other companies as third parties, after following the store\'s
     store.close();
     redirect.close();
   }
+});
+
+test("reads Shopify's linter output from CLI 4 and CLI 5", () => {
+  const same = { check: 'UnusedAssign', severity: 'warning', message: 'x' };
+  const want = [{ file: 'sections/a.liquid', line: 3, ...same }];
+  const v4 = JSON.stringify([{ path: '/shop/sections/a.liquid', offenses: [{ ...same, start_row: 2 }] }]);
+  const v5 = JSON.stringify({ valid: true, issues: [{ ...same, filePath: '/shop/sections/a.liquid', startRow: 3 }], errorCount: 0 });
+  assert.deepEqual(parseThemeCheck(v4, '/shop'), want);
+  assert.deepEqual(parseThemeCheck(`${v5}\n`, '/shop'), want);
+  assert.throws(() => parseThemeCheck('{"error":"no theme"}', '/shop'));
+  assert.throws(() => parseThemeCheck('', '/shop'));
 });

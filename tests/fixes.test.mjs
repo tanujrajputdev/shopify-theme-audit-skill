@@ -1,12 +1,12 @@
 // The skill hands these fixes to people, so check the fixes themselves: every right-hand Liquid
 // block goes through this scanner and, when the Shopify CLI is installed, Shopify's Theme Check.
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runSourceChecks } from '../scripts/lib/source-checks.mjs';
+import { themeCheck } from '../scripts/lib/theme-check.mjs';
 import { Theme } from '../scripts/lib/theme.mjs';
 import { writeTheme } from './themes.mjs';
 
@@ -57,12 +57,11 @@ test('no fix contains a problem this skill reports', () => {
 test("every fix passes Shopify's Theme Check", async (t) => {
   const root = writeTheme(theme);
   try {
-    const { error, stdout } = await new Promise((done) =>
-      execFile('shopify', ['theme', 'check', '--path', root, '--output', 'json', '--no-color'], { maxBuffer: 1e8 }, (error, stdout) => done({ error, stdout })));
-    if (error?.code === 'ENOENT') return t.skip('Shopify CLI not installed');
+    const offenses = await themeCheck(root);
+    if (!offenses) return t.skip('Shopify CLI not installed');
     // A lone block cannot satisfy these: they need the rest of a real theme around it.
     const needsTheme = /^(MissingTemplate|MissingAsset|TranslationKeyExists|RemoteAsset|UnusedAssign|OrphanedSnippet|RequiredLayoutThemeObject|MatchingTranslations|VariableName)$/;
-    const problems = JSON.parse(stdout.slice(stdout.indexOf('['))).flatMap((r) => r.offenses.filter((o) => !needsTheme.test(o.check)).map((o) => `${basename(r.path)}:${o.start_row + 1} ${o.check}: ${o.message}`));
+    const problems = offenses.filter((o) => !needsTheme.test(o.check)).map((o) => `${o.file}:${o.line} ${o.check}: ${o.message}`);
     assert.deepEqual(problems, []);
   } finally {
     rmSync(root, { recursive: true, force: true });
