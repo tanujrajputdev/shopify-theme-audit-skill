@@ -1,106 +1,117 @@
-# Before / After — Working Fix Gallery
+# Fix library
 
-This file is a reference of exact code replacements. When you flag an issue from `audit-checklist.md` or `seo-aeo-geo-checklist.md`, paste the matching RIGHT block into the report — do not paraphrase, do not invent. Every pair below is production-tested against Online Store 2.0.
+One entry per check ID, wrong code first and right code second. Print an entry with `node scripts/audit.mjs explain <ID>`.
 
-Each entry is paired by check ID. Find the issue in the audit checklist, then find the matching ID here.
+The tests run every right-hand Liquid block through Shopify's Theme Check. They cannot know a store's setting names, so match `settings.*` and `metafields.custom.*` to the real theme before you use a block. Adapt variable names, keep the structure, and never invent a filter.
 
 ---
 
-## C1 — Render-blocking script in `<head>`
+## SEC-C1: Search terms printed without escaping
+
+Liquid does not escape output. A link such as `/search?q=<script>…` puts that text straight into the page.
 
 ### WRONG
 ```liquid
-{% comment %} layout/theme.liquid — head {% endcomment %}
-<script src="{{ 'vendor.js' | asset_url }}"></script>
-<script src="{{ 'theme.js' | asset_url }}"></script>
+<h1>Results for {{ search.terms }}</h1>
 ```
 
 ### RIGHT
 ```liquid
-{% comment %} layout/theme.liquid — head {% endcomment %}
+<h1>Results for {{ search.terms | escape }}</h1>
+```
+
+---
+
+## SEC-C2: Private API credential stored in the theme
+
+Theme files in `assets/` are public, and staff, collaborators and apps can read the rest. Deleting the line is not enough, because the value has already been exposed.
+
+1. **[merchant action]** Revoke the credential where it was issued.
+2. Remove it from the theme, and from git history if the theme is in a repository.
+3. Move the call that needed it to an app or an app proxy. A theme cannot keep a secret.
+
+---
+
+## C1: Parser-blocking script in `<head>`
+
+### WRONG
+```liquid
+<script src="{{ 'theme.js' | asset_url }}"></script>
+{{ 'vendor.js' | asset_url | script_tag }}
+```
+
+### RIGHT
+```liquid
 <script src="{{ 'vendor.js' | asset_url }}" defer></script>
 <script src="{{ 'theme.js' | asset_url }}" defer></script>
-
-{% comment %} Only inline tracking / consent scripts stay synchronous {% endcomment %}
 ```
+
+`script_tag` always prints a blocking tag, so replace it with a real `<script defer>`. Deferred scripts keep their order.
+
+**Before you ship it:** search for inline scripts that use the library straight away, such as `$(document)` or `new Swiper()`. They run before a deferred file and will break. Move them into a deferred file, or wrap them in a `DOMContentLoaded` listener.
 
 ---
 
-## C2 — Deprecated `img_url` filter
-
-### WRONG
-```liquid
-<img src="{{ product.featured_image | img_url: '600x600' }}"
-     alt="{{ product.title }}">
-```
-
-### RIGHT
-```liquid
-<img src="{{ product.featured_image | image_url: width: 600 }}"
-     srcset="{{ product.featured_image | image_url: width: 300 }} 300w,
-             {{ product.featured_image | image_url: width: 600 }} 600w,
-             {{ product.featured_image | image_url: width: 1200 }} 1200w"
-     sizes="(min-width: 750px) 600px, 100vw"
-     width="{{ product.featured_image.width }}"
-     height="{{ product.featured_image.height }}"
-     alt="{{ product.featured_image.alt | default: product.title | escape }}"
-     loading="lazy">
-```
-
----
-
-## C3 — Images without lazy loading
+## C3: Images in a loop without lazy loading
 
 ### WRONG
 ```liquid
 {% for product in collection.products %}
-  <img src="{{ product.featured_image | image_url: width: 400 }}"
-       alt="{{ product.title }}">
+  <img src="{{ product.featured_media | image_url: width: 600 }}" width="600" height="600" alt="">
 {% endfor %}
 ```
 
 ### RIGHT
 ```liquid
 {% for product in collection.products %}
-  <img src="{{ product.featured_image | image_url: width: 400 }}"
-       width="{{ product.featured_image.width }}"
-       height="{{ product.featured_image.height }}"
-       alt="{{ product.featured_image.alt | default: product.title | escape }}"
-       loading="{% if forloop.first %}eager{% else %}lazy{% endif %}"
-       fetchpriority="{% if forloop.first %}high{% else %}auto{% endif %}">
+  {%- liquid
+    assign loading = 'lazy'
+    if section.index <= 2 and forloop.index <= 4
+      assign loading = 'eager'
+    endif
+    assign alt = product.featured_media.alt | default: product.title
+  -%}
+  {{ product.featured_media | image_url: width: 600 | image_tag: loading: loading, alt: alt, widths: '200, 300, 450, 600', sizes: '(min-width: 990px) 25vw, 50vw' }}
 {% endfor %}
 ```
 
+The first row stays eager because it is on screen at load. `image_tag` adds width and height by itself.
+
 ---
 
-## C4 — N+1 metafield access inside a loop
+## C4: Avoidable metafield or metaobject reads inside a loop
+
+Shopify's guidance: read a value once if it does not change between passes, stay at product level instead of variant level, and put a limit on metaobject loops ([source](https://shopify.dev/docs/storefronts/themes/best-practices/performance/move-metafield-access-outside-loops)).
 
 ### WRONG
 ```liquid
 {% for product in collection.products %}
-  <span>{{ product.metafields.custom.material.value }}</span>
-  <span>{{ product.metafields.custom.origin.value }}</span>
+  {{ collection.metafields.custom.badge_label.value }}
+  {% for variant in product.variants %}
+    {{ variant.metafields.custom.lead_time.value }}
+  {% endfor %}
 {% endfor %}
+{% for quote in metaobjects.testimonial.values %}{{ quote.author.value }}{% endfor %}
 ```
 
 ### RIGHT
 ```liquid
-{% comment %}
-  Resolve metafields once per product up front, then read locally.
-  For collections with >50 products, batch metafield reads via the Storefront API
-  or move secondary-detail rendering to a deferred fetch.
-{% endcomment %}
+{%- assign badge_label = collection.metafields.custom.badge_label.value -%}
 {% for product in collection.products %}
-  {% assign material = product.metafields.custom.material.value %}
-  {% assign origin = product.metafields.custom.origin.value %}
-  {% if material != blank %}<span>{{ material }}</span>{% endif %}
-  {% if origin != blank %}<span>{{ origin }}</span>{% endif %}
+  {%- assign variant = product.selected_or_first_available_variant -%}
+  {{ badge_label }}
+  {{ variant.metafields.custom.lead_time.value }}
+{% endfor %}
+{% for quote in metaobjects.testimonial.values limit: 6 %}
+  {{ quote.author.value }}
 {% endfor %}
 ```
 
+**Do not flag** one product-level metafield per card, such as `product.metafields.reviews.rating`. It changes on every pass, so it cannot move out of the loop. Shopify's own Dawn does this.
+
 ---
 
-## C5 — Missing skip-to-content link
+## C5: Missing skip-to-content link
 
 ### WRONG
 ```liquid
@@ -108,6 +119,7 @@ Each entry is paired by check ID. Find the issue in the audit checklist, then fi
 <body>
   {% section 'header' %}
   <main>{{ content_for_layout }}</main>
+</body>
 ```
 
 ### RIGHT
@@ -120,7 +132,10 @@ Each entry is paired by check ID. Find the issue in the audit checklist, then fi
   <main id="MainContent" tabindex="-1">
     {{ content_for_layout }}
   </main>
+</body>
 ```
+
+If the theme has no `accessibility.skip_to_text` translation, add one to `locales/en.default.json` or type the words in directly.
 
 ```css
 /* assets/base.css */
@@ -139,7 +154,7 @@ Each entry is paired by check ID. Find the issue in the audit checklist, then fi
 
 ---
 
-## C6 — Image missing width or height (CLS)
+## C6: Image missing width or height (CLS)
 
 ### WRONG
 ```liquid
@@ -151,23 +166,25 @@ Each entry is paired by check ID. Find the issue in the audit checklist, then fi
 <img src="{{ 'logo.png' | asset_url }}"
      alt="{{ shop.name }}"
      width="180"
-     height="60"
-     fetchpriority="high">
+     height="60">
 ```
 
 For responsive images, always set the **intrinsic** dimensions — the browser reads the ratio:
 
 ```liquid
-<img src="{{ image | image_url: width: 1200 }}"
-     width="{{ image.width }}"
-     height="{{ image.height }}"
-     style="aspect-ratio: {{ image.aspect_ratio }};"
-     alt="{{ image.alt | escape }}">
+{%- assign hero = section.settings.image -%}
+<img src="{{ hero | image_url: width: 1200 }}"
+     width="{{ hero.width }}"
+     height="{{ hero.height }}"
+     style="aspect-ratio: {{ hero.aspect_ratio }};"
+     alt="{{ hero.alt | escape }}">
 ```
+
+`{{ hero | image_url: width: 1200 | image_tag }}` writes both attributes for you, so prefer it for any image that comes from Shopify.
 
 ---
 
-## C7 — Oversized `json` metafield (2026-04 128KB cap)
+## C7: Oversized `json` metafield (2026-04 128KB cap)
 
 Limit: **128KB** for `json` metafields on API 2026-04+ ([changelog](https://shopify.dev/changelog/reduced-metafield-value-sizes)). Values written before 1 April 2026 are grandfathered at 2MB and still *read* fine — they fail on the next *write*. Shopify Functions receive `null` for any metafield over **10,000 bytes**.
 
@@ -210,145 +227,174 @@ Prefer metaobjects when the data is genuinely relational — a list of metaobjec
 
 ---
 
-## H1 — JS without defer
+## H1: Parser-blocking script in a section or snippet
 
 ### WRONG
 ```liquid
-<script src="{{ 'cart.js' | asset_url }}"></script>
+<script src="{{ 'slideshow.js' | asset_url }}"></script>
 ```
 
 ### RIGHT
 ```liquid
-<script src="{{ 'cart.js' | asset_url }}" defer></script>
+<script src="{{ 'slideshow.js' | asset_url }}" defer></script>
+```
 
-{% comment %} If you need execution order independent of DOM, use type="module" {% endcomment %}
-<script src="{{ 'cart.js' | asset_url }}" type="module"></script>
+The warning under `C1` about inline scripts applies here too.
+
+---
+
+## H3, H8: First image on the page is lazy-loaded or has no priority
+
+One fix covers both. Leave `loading` out: `image_tag` already loads sections 1 to 3 eagerly and later ones lazily ([source](https://shopify.dev/docs/storefronts/themes/best-practices/performance/never-lazy-load-lcp-image)). Add only the priority.
+
+### WRONG
+```liquid
+{{ section.settings.image | image_url: width: 2400 | image_tag: loading: 'lazy' }}
+```
+
+### RIGHT
+```liquid
+{%- liquid
+  assign fetch_priority = 'auto'
+  if section.index == 1
+    assign fetch_priority = 'high'
+  endif
+-%}
+{{ section.settings.image | image_url: width: 2400 | image_tag: fetchpriority: fetch_priority, widths: '750, 1100, 1500, 2400', sizes: '100vw' }}
+```
+
+Use this instead of a separate `<link rel="preload">` in the layout. The layout cannot see which image a section uses, and Shopify advises keeping preloads to one or two late-discovered files.
+
+---
+
+## H4: Heavy CSS loaded on every page
+
+Load a section's stylesheet from that section, so only pages that use it pay for it.
+
+### WRONG
+```liquid
+{{ 'theme-everything.css' | asset_url | stylesheet_tag }}
+```
+
+### RIGHT
+```liquid
+{{ 'section-lookbook.css' | asset_url | stylesheet_tag }}
+<div class="lookbook">{{ section.settings.heading | escape }}</div>
+```
+
+Put that first line in the section file, and keep only shared base styles in the layout. The scanner's 50KB compressed limit is this audit's own number, not Shopify's.
+
+---
+
+## H5: Drawer or modal without a focus trap
+
+A native `<dialog>` opened with `showModal()` keeps focus inside, closes on Escape and returns focus afterwards. No trap code needed.
+
+### WRONG
+```html
+<div class="cart-drawer is-open">…</div>
+```
+
+### RIGHT
+```html
+<dialog id="cart-drawer" aria-labelledby="cart-title">
+  <h2 id="cart-title">Your cart</h2>
+  <form method="dialog"><button>Close</button></form>
+</dialog>
+<button type="button" onclick="document.getElementById('cart-drawer').showModal()">Open cart</button>
 ```
 
 ---
 
-## H3 — No preload hint for LCP image
+## H6: Paginated pages canonicalise to page 1
+
+**Versions before 2.5 recommended the wrong code here.** If you applied that fix, undo it. Google: "Don't use the first page of a paginated sequence as the canonical page. Instead, give each page its own canonical URL" ([source](https://developers.google.com/search/docs/specialty/ecommerce/pagination-and-incremental-page-loading)).
 
 ### WRONG
 ```liquid
-{% comment %} layout/theme.liquid — no preload {% endcomment %}
-```
-
-### RIGHT
-```liquid
-{% comment %} layout/theme.liquid — inside <head>, after meta tags {% endcomment %}
-{% if template == 'index' and settings.hero_image %}
-  <link rel="preload"
-        as="image"
-        href="{{ settings.hero_image | image_url: width: 1600 }}"
-        imagesrcset="{{ settings.hero_image | image_url: width: 800 }} 800w,
-                     {{ settings.hero_image | image_url: width: 1600 }} 1600w,
-                     {{ settings.hero_image | image_url: width: 2400 }} 2400w"
-        imagesizes="100vw"
-        fetchpriority="high">
+{% if current_page > 1 %}
+  <link rel="canonical" href="{{ shop.url }}{{ collection.url }}">
 {% endif %}
 ```
 
----
-
-## H6 — Canonical wrong on paginated collection
-
-### WRONG
+### RIGHT
 ```liquid
 <link rel="canonical" href="{{ canonical_url }}">
 ```
-(emits `/collections/all?page=2` as canonical of itself — splits ranking signals)
+
+`canonical_url` already drops `?variant=` and keeps `?page=`.
+
+---
+
+## M1: Same metafield read three or more times in one file
+
+### WRONG
+```liquid
+{% if product.metafields.custom.badge.value != blank %}
+  <span class="badge">{{ product.metafields.custom.badge.value }}</span>
+  <meta itemprop="badge" content="{{ product.metafields.custom.badge.value }}">
+{% endif %}
+```
 
 ### RIGHT
 ```liquid
-{% if template contains 'collection' and current_page > 1 %}
-  <link rel="canonical" href="{{ shop.url }}{{ collection.url }}">
-{% else %}
-  <link rel="canonical" href="{{ canonical_url }}">
+{% assign badge = product.metafields.custom.badge.value %}
+{% if badge != blank %}
+  <span class="badge">{{ badge }}</span>
+  <meta itemprop="badge" content="{{ badge }}">
 {% endif %}
 ```
 
 ---
 
-## M2 — Missing or empty alt text
+## M3: Hardcoded colours in inline styles
 
 ### WRONG
 ```liquid
-<img src="{{ image | image_url: width: 800 }}" alt="">
-<img src="{{ image | image_url: width: 800 }}">
+<div style="background-color: #FF6B35; color: #ffffff; padding: 24px;">
 ```
 
 ### RIGHT
 ```liquid
-{% comment %} Informational image — derive alt with a safe fallback {% endcomment %}
-<img src="{{ image | image_url: width: 800 }}"
-     alt="{{ image.alt | default: product.title | escape }}">
+{% comment %} sections/promo.liquid {% endcomment %}
+<div class="promo-block"
+     style="--promo-bg: {{ section.settings.bg_color }}; --promo-fg: {{ section.settings.text_color }};">
+  …
+</div>
 
-{% comment %} Truly decorative — explicit empty alt + role {% endcomment %}
-<img src="{{ image | image_url: width: 800 }}" alt="" role="presentation">
-```
-
----
-
-## M4 — No product structured data
-
-### WRONG
-```liquid
-{% comment %} sections/main-product.liquid — no JSON-LD {% endcomment %}
-```
-
-### RIGHT
-```liquid
-{% comment %} sections/main-product.liquid — near the closing tag {% endcomment %}
-<script type="application/ld+json">
-{{ product | structured_data }}
-</script>
-```
-
-For full control, build it manually:
-
-```liquid
-<script type="application/ld+json">
+{% schema %}
 {
-  "@context": "https://schema.org/",
-  "@type": "Product",
-  "name": {{ product.title | json }},
-  "image": [
-    {% for img in product.images limit: 5 %}
-      {{ img | image_url: width: 1600 | prepend: 'https:' | json }}{% unless forloop.last %},{% endunless %}
-    {% endfor %}
-  ],
-  "description": {{ product.description | strip_html | json }},
-  "sku": {{ product.selected_or_first_available_variant.sku | json }},
-  "brand": { "@type": "Brand", "name": {{ product.vendor | json }} },
-  "offers": {
-    "@type": "Offer",
-    "url": {{ shop.url | append: product.url | json }},
-    "priceCurrency": {{ cart.currency.iso_code | json }},
-    "price": {{ product.selected_or_first_available_variant.price | money_without_currency | strip | json }},
-    "availability": "{% if product.available %}https://schema.org/InStock{% else %}https://schema.org/OutOfStock{% endif %}",
-    "itemCondition": "https://schema.org/NewCondition"
-  }
+  "name": "Promo",
+  "settings": [
+    { "type": "color", "id": "bg_color", "label": "Background", "default": "#FF6B35" },
+    { "type": "color", "id": "text_color", "label": "Text", "default": "#FFFFFF" }
+  ]
 }
-</script>
+{% endschema %}
+```
+
+```css
+.promo-block {
+  background: var(--promo-bg);
+  color: var(--promo-fg);
+  padding: 1.5rem;
+}
 ```
 
 ---
 
-## M5 — Breadcrumbs without schema
+## M5: Breadcrumbs without BreadcrumbList data
 
 ### WRONG
 ```liquid
-<nav class="breadcrumbs">
-  <a href="/">Home</a> / <a href="{{ collection.url }}">{{ collection.title }}</a> / {{ product.title }}
-</nav>
+<nav class="breadcrumbs"><a href="/">Home</a> / {{ product.title }}</nav>
 ```
 
 ### RIGHT
 ```liquid
 <nav class="breadcrumbs" aria-label="Breadcrumb">
   <ol>
-    <li><a href="{{ shop.url }}">Home</a></li>
+    <li><a href="{{ routes.root_url }}">Home</a></li>
     {% if collection %}
       <li><a href="{{ collection.url }}">{{ collection.title }}</a></li>
     {% endif %}
@@ -363,13 +409,9 @@ For full control, build it manually:
   "itemListElement": [
     { "@type": "ListItem", "position": 1, "name": "Home", "item": {{ shop.url | json }} }
     {%- if collection -%},
-    { "@type": "ListItem", "position": 2, "name": {{ collection.title | json }},
-      "item": {{ shop.url | append: collection.url | json }} }
+    { "@type": "ListItem", "position": 2, "name": {{ collection.title | json }}, "item": {{ shop.url | append: collection.url | json }} }
     {%- endif -%},
-    { "@type": "ListItem",
-      "position": {% if collection %}3{% else %}2{% endif %},
-      "name": {{ product.title | json }},
-      "item": {{ shop.url | append: product.url | json }} }
+    { "@type": "ListItem", "position": {% if collection %}3{% else %}2{% endif %}, "name": {{ product.title | json }}, "item": {{ shop.url | append: product.url | json }} }
   ]
 }
 </script>
@@ -377,7 +419,60 @@ For full control, build it manually:
 
 ---
 
-## S-C1 — Title tag missing or duplicated
+## M8: Deprecated Liquid filters or the include tag
+
+### WRONG
+```liquid
+<img src="{{ product.featured_image | img_url: '600x' }}" alt="{{ product.title }}">
+{% include 'product-card' %}
+```
+
+### RIGHT
+```liquid
+{{ product.featured_media | image_url: width: 600 | image_tag: widths: '300, 450, 600', sizes: '(min-width: 750px) 50vw, 100vw' }}
+{% render 'product-card', card_product: product %}
+```
+
+| Old | New |
+|---|---|
+| `img_url: '600x'` | `image_url: width: 600` |
+| `img_url: 'x400'` | `image_url: height: 400` |
+| `img_url: '600x600', crop: 'center'` | `image_url: width: 600, height: 600, crop: 'center'` |
+| `img_url: 'master'` | `image_url: width: 5760` |
+
+**`include` to `render` is not a find and replace.** `render` cannot see the parent file's variables, so list every variable the snippet uses and pass it in. Variables the snippet assigns no longer reach the parent either.
+
+---
+
+## M9: JavaScript lazy-loading library hides images
+
+### WRONG
+```html
+<img class="lazyload" data-src="photo.jpg" alt="Oak desk">
+```
+
+### RIGHT
+```liquid
+{{ section.settings.image | image_url: width: 1200 | image_tag: widths: '400, 800, 1200', sizes: '100vw' }}
+```
+
+Change every `data-src` and `data-srcset` first. Only then delete lazysizes or its equivalent, or the remaining images will never load.
+
+---
+
+## L1: `console.log` left in theme JavaScript
+
+Delete the line. If it reports a real failure, use `console.error` with a message that says what failed.
+
+---
+
+## L2: Commented-out HTML sent to every visitor
+
+Delete the block; git or the theme's version history keeps the old code. Liquid comments are fine, because Shopify strips them before the page is sent.
+
+---
+
+## S-C1: Title tag missing or duplicated
 
 ### WRONG
 ```liquid
@@ -388,7 +483,7 @@ For full control, build it manually:
 ```liquid
 <title>
   {%- if page_title -%}
-    {{ page_title }}{% if current_tags %} – tagged "{{ current_tags | join: ', ' }}"{% endif %}{% if current_page != 1 %} – Page {{ current_page }}{% endif %}
+    {{ page_title }}{% if current_tags %} – tagged "{{ current_tags | join: ', ' }}"{% endif %}{% if current_page > 1 %} – Page {{ current_page }}{% endif %}
     {%- unless page_title contains shop.name %} – {{ shop.name }}{% endunless -%}
   {%- else -%}
     {{ shop.name }}
@@ -398,7 +493,7 @@ For full control, build it manually:
 
 ---
 
-## S-C2 — Meta description missing
+## S-C2: Meta description missing
 
 ### WRONG
 ```liquid
@@ -420,7 +515,91 @@ For full control, build it manually:
 
 ---
 
-## S-H3 — Open Graph tags missing
+## S-C3: Missing or hardcoded canonical
+
+### WRONG
+```html
+<link rel="canonical" href="https://example.com">
+```
+
+### RIGHT
+```liquid
+<link rel="canonical" href="{{ canonical_url }}">
+```
+
+---
+
+## S-C4: robots.txt blocks the whole store or its sitemap
+
+Delete the blocking lines from `templates/robots.txt.liquid`. If nothing else in the file is custom, delete the file: Shopify then serves its own maintained version.
+
+---
+
+## S-C5: No Product structured data
+
+### WRONG
+```html
+<h1>Oak desk</h1> <span>$1,299.00</span>
+```
+
+### RIGHT
+```liquid
+<script type="application/ld+json">
+  {{ product | structured_data }}
+</script>
+```
+
+Use Shopify's filter rather than hand-written JSON. It covers variants, currency and stock. The hand-written version in earlier releases printed prices as `"1,299.00"`, which is not a valid number.
+
+---
+
+## S-C6: Structured data is not valid JSON
+
+One bad comma or quote makes search engines drop the whole block. Two causes cover most cases:
+
+- **Unescaped text.** Pass every value through `json` and add no quotes of your own.
+- **A trailing comma** when an optional value is blank.
+
+### WRONG
+```html
+{ "name": "Mug 12" tall", "sameAs": ["https://instagram.com/x",] }
+```
+
+### RIGHT
+```liquid
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebPage",
+  "name": {{ page_title | json }}
+  {%- if page_description != blank -%},
+  "description": {{ page_description | json }}
+  {%- endif -%}
+}
+</script>
+```
+
+---
+
+## S-H1: More than one `<h1>` on a page
+
+### WRONG
+```liquid
+<h1 class="logo"><a href="{{ routes.root_url }}">{{ shop.name }}</a></h1>
+```
+
+### RIGHT
+```liquid
+{%- if request.page_type == 'index' -%}
+  <h1 class="logo"><a href="{{ routes.root_url }}">{{ shop.name }}</a></h1>
+{%- else -%}
+  <div class="logo"><a href="{{ routes.root_url }}">{{ shop.name }}</a></div>
+{%- endif -%}
+```
+
+---
+
+## S-H3, S-L1: Open Graph and twitter:card tags missing
 
 ### WRONG
 ```liquid
@@ -450,50 +629,34 @@ For full control, build it manually:
 
 ---
 
-## AEO-C1 — FAQ accordion without `FAQPage` schema
+## S-H5: Images with no alt attribute
 
 ### WRONG
 ```liquid
-{% for block in section.blocks %}
-  <details>
-    <summary>{{ block.settings.question }}</summary>
-    <div>{{ block.settings.answer }}</div>
-  </details>
-{% endfor %}
+<img src="{{ image | image_url: width: 800 }}" width="800" height="600">
 ```
 
 ### RIGHT
 ```liquid
-{% for block in section.blocks %}
-  <details>
-    <summary>{{ block.settings.question }}</summary>
-    <div>{{ block.settings.answer }}</div>
-  </details>
-{% endfor %}
+{%- liquid
+  assign photo = section.settings.image
+  assign alt = photo.alt | default: section.settings.heading
+-%}
+{{ photo | image_url: width: 800 | image_tag: alt: alt }}
 
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "FAQPage",
-  "mainEntity": [
-    {% for block in section.blocks %}
-    {
-      "@type": "Question",
-      "name": {{ block.settings.question | json }},
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": {{ block.settings.answer | strip_html | json }}
-      }
-    }{% unless forloop.last %},{% endunless %}
-    {% endfor %}
-  ]
-}
-</script>
+{% comment %} Decorative only: an empty alt tells screen readers to skip it. {% endcomment %}
+{{ section.settings.texture | image_url: width: 800 | image_tag: alt: '' }}
 ```
 
 ---
 
-## AEO-C2 — PDP opens with marketing fluff, not a factual definition
+## S-M7: Hand-written hreflang duplicates Shopify's own
+
+Delete the theme's `<link rel="alternate" hreflang="…">` lines. `content_for_header` prints the correct set for every market and language ([source](https://shopify.dev/docs/storefronts/themes/markets/multiple-currencies-languages)). **Earlier versions of this skill told you to add them. If you did, remove them.**
+
+---
+
+## AEO-C2: PDP opens with marketing fluff, not a factual definition
 
 ### WRONG
 ```html
@@ -525,39 +688,32 @@ Or hardcode in a metaobject and reference it:
 
 ---
 
-## AEO-H1 — Specs in prose instead of `PropertyValue`
+## AEO-H1: Specifications buried in prose
+
+Print each specification as its own labelled value. Print a row only when the store has the data.
 
 ### WRONG
-```liquid
-<p>Made of organic cotton, 220 GSM, weighs 320 grams, machine washable at 30°C.</p>
+```html
+<p>Made of organic cotton, 220 GSM, machine washable at 30°C.</p>
 ```
 
 ### RIGHT
 ```liquid
+{%- liquid
+  assign material = product.metafields.custom.material.value
+  assign weight = product.metafields.custom.weight_grams.value
+  assign care = product.metafields.custom.care_instructions.value
+-%}
 <dl class="product-specs">
-  <dt>Material</dt><dd>{{ product.metafields.custom.material.value }}</dd>
-  <dt>Weight</dt><dd>{{ product.metafields.custom.weight_grams.value }} g</dd>
-  <dt>Fabric weight</dt><dd>{{ product.metafields.custom.gsm.value }} GSM</dd>
-  <dt>Care</dt><dd>{{ product.metafields.custom.care_instructions.value }}</dd>
+  {%- if material != blank -%}<dt>Material</dt><dd>{{ material }}</dd>{%- endif -%}
+  {%- if weight != blank -%}<dt>Weight</dt><dd>{{ weight }} g</dd>{%- endif -%}
+  {%- if care != blank -%}<dt>Care</dt><dd>{{ care }}</dd>{%- endif -%}
 </dl>
-
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "Product",
-  "name": {{ product.title | json }},
-  "additionalProperty": [
-    { "@type": "PropertyValue", "name": "Material", "value": {{ product.metafields.custom.material.value | json }} },
-    { "@type": "PropertyValue", "name": "Weight", "value": {{ product.metafields.custom.weight_grams.value | json }}, "unitText": "g" },
-    { "@type": "PropertyValue", "name": "Fabric weight", "value": {{ product.metafields.custom.gsm.value | json }}, "unitText": "GSM" }
-  ]
-}
-</script>
 ```
 
 ---
 
-## AEO-H4 — No author / publisher on articles (E-E-A-T)
+## AEO-H4: Articles have no Article structured data
 
 ### WRONG
 ```liquid
@@ -567,38 +723,14 @@ Or hardcode in a metaobject and reference it:
 
 ### RIGHT
 ```liquid
-<h1>{{ article.title }}</h1>
-<p>By <a href="/pages/author-{{ article.author | handleize }}">{{ article.author }}</a></p>
-
 <script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "Article",
-  "headline": {{ article.title | json }},
-  "datePublished": {{ article.published_at | date: '%Y-%m-%dT%H:%M:%S%z' | json }},
-  "dateModified": {{ article.updated_at | date: '%Y-%m-%dT%H:%M:%S%z' | json }},
-  "author": {
-    "@type": "Person",
-    "name": {{ article.author | json }},
-    "url": {{ shop.url | append: '/pages/author-' | append: article.author | handleize | json }}
-  },
-  "publisher": {
-    "@type": "Organization",
-    "name": {{ shop.name | json }},
-    "logo": {
-      "@type": "ImageObject",
-      "url": "https:{{ settings.logo | image_url: width: 600 }}"
-    }
-  },
-  "image": "https:{{ article.image | image_url: width: 1600 }}",
-  "mainEntityOfPage": {{ shop.url | append: article.url | json }}
-}
+  {{ article | structured_data }}
 </script>
 ```
 
 ---
 
-## R-C2 — Answer content exists only as an image or PDF
+## R-C2: Answer content exists only as an image or PDF
 
 A `site:`-scoped fanout retrieves **text**. A size chart shipped as a JPG is invisible to it.
 
@@ -645,7 +777,7 @@ Keep the image as a visual aid if you like — but the measurements must also ex
 
 ---
 
-## R-C3 / R-H2 — Reviews and specs injected by JavaScript
+## R-C3, R-H2: Key content is off-domain or needs JavaScript
 
 Content a third-party widget renders client-side is not in the HTML, so retrieval crawlers cannot read it and a `site:`-scoped search cannot find it. It is also off-domain content the merchant does not control.
 
@@ -658,45 +790,19 @@ Content a third-party widget renders client-side is not in the HTML, so retrieva
 
 ### RIGHT
 ```liquid
-{% comment %} sections/main-product.liquid — server-rendered reviews from metafields {% endcomment %}
+{% comment %} Many review apps can copy reviews into a metafield. The name below varies by app. {% endcomment %}
 {%- assign reviews = product.metafields.reviews.list.value -%}
 {%- if reviews != blank -%}
-<section class="product-reviews" id="reviews">
-  <h2>Customer reviews for {{ product.title }}</h2>
-  {%- for review in reviews -%}
-    <article class="review">
-      <h3>{{ review.title }}</h3>
-      <p class="review-rating">Rated {{ review.rating }} out of 5</p>
-      <p class="review-body">{{ review.body }}</p>
-      <p class="review-meta">{{ review.author }} — {{ review.date }}</p>
-    </article>
-  {%- endfor -%}
-</section>
-
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "Product",
-  "name": {{ product.title | json }},
-  "review": [
-    {%- for review in reviews -%}
-      {
-        "@type": "Review",
-        "author": { "@type": "Person", "name": {{ review.author | json }} },
-        "datePublished": {{ review.date | json }},
-        "name": {{ review.title | json }},
-        "reviewBody": {{ review.body | json }},
-        "reviewRating": {
-          "@type": "Rating",
-          "ratingValue": {{ review.rating | json }},
-          "bestRating": "5"
-        }
-      }{%- unless forloop.last -%},{%- endunless -%}
+  <section class="product-reviews" id="reviews">
+    <h2>Customer reviews</h2>
+    {%- for review in reviews limit: 10 -%}
+      <article class="review">
+        <h3>{{ review.title | escape }}</h3>
+        <p>Rated {{ review.rating }} out of 5 by {{ review.author | escape }}</p>
+        <p>{{ review.body | escape }}</p>
+      </article>
     {%- endfor -%}
-  ]
-}
-</script>
-</section>
+  </section>
 {%- endif -%}
 ```
 
@@ -706,248 +812,110 @@ Content a third-party widget renders client-side is not in the HTML, so retrieva
 
 ---
 
-## GEO-C1 — `robots.txt.liquid` blocks AI crawlers
+## R-C1: AI search crawler blocked in robots.txt
+
+`OAI-SearchBot`, `Claude-SearchBot` and `PerplexityBot` decide whether a store can be cited. `GPTBot`, `ClaudeBot` and `CCBot` only collect training data. Blocking the second group does not remove a store from AI answers.
+
+A bot that robots.txt does not name follows the `*` rules, and Shopify's default `*` rules allow product, collection and policy pages. **So a file that simply never mentions these bots is fine.** Do not flag it.
 
 ### WRONG
-```liquid
-{% comment %} templates/robots.txt.liquid {% endcomment %}
-User-agent: GPTBot
-Disallow: /
-
-User-agent: ClaudeBot
-Disallow: /
-
-User-agent: PerplexityBot
+```
+User-agent: OAI-SearchBot
 Disallow: /
 ```
 
 ### RIGHT
+Delete the blocking lines. If that leaves nothing custom, delete `templates/robots.txt.liquid` and let Shopify serve its own.
+
+To stay in AI search but out of AI training, use this:
+
 ```liquid
-{% comment %} templates/robots.txt.liquid — allow AI bots, keep checkout, cart and admin disallowed for them too {% endcomment %}
 {% for group in robots.default_groups %}
-  {{- group.user_agent }}
-  {% for rule in group.rules %}
-    {{- rule }}
-  {% endfor %}
-  {% if group.sitemap %}
-    {{- group.sitemap }}
-  {% endif %}
+{{- group.user_agent }}
+{%- for rule in group.rules %}
+{{ rule }}
+{%- endfor %}
+{%- if group.sitemap != blank %}
+{{ group.sitemap }}
+{%- endif %}
+
 {% endfor %}
-
-# AI crawlers share ONE group that repeats Shopify's default path rules.
-# A crawler obeys only the most specific group that names it, so a separate
-# "User-agent: OAI-SearchBot" + "Allow: /" group would let that bot into
-# /checkout, /cart and /admin. Comment lines between user-agents are ignored.
-
-# --- RETRIEVAL: these gate whether the store can be CITED ---
-User-agent: OAI-SearchBot
-User-agent: Claude-SearchBot
-User-agent: PerplexityBot
-# --- USER-INITIATED FETCH ---
-User-agent: ChatGPT-User
-User-agent: Claude-User
-# --- DUAL: Gemini training AND AI Overviews grounding ---
-User-agent: Google-Extended
-# --- TRAINING: separate decision. To opt out, move these into their own group with "Disallow: /" ---
 User-agent: GPTBot
 User-agent: ClaudeBot
 User-agent: CCBot
-{%- for group in robots.default_groups -%}
-  {%- if group.user_agent.value == '*' -%}
-    {%- for rule in group.rules %}
-{{ rule }}
-    {%- endfor -%}
-  {%- endif -%}
-{%- endfor %}
+Disallow: /
 ```
 
-> **Corrected twice — check your theme if you applied either earlier block.**
->
-> - **v2.0** allowed `GPTBot` and omitted `OAI-SearchBot`. `GPTBot` collects **training** data; `OAI-SearchBot` builds the index behind **ChatGPT Search citations**. Stores running it opted into training and out of citations.
-> - **v2.1** fixed OpenAI and then made the identical mistake on Anthropic — it listed `ClaudeBot` under *retrieval*. `ClaudeBot` is Anthropic's **training** crawler. The retrieval bot is `Claude-SearchBot`, and `Claude-User` handles live user fetches. Both were missing.
->
-> **Each provider runs three crawlers, not one.** Blocking the training crawler does not affect search visibility on either platform. Do not tell a merchant that blocking `GPTBot` or `ClaudeBot` removes them from that assistant's answers — it does not.
->
-> `Claude-Web` and `anthropic-ai` are deprecated. Leaving them in is harmless; relying on them instead of `Claude-SearchBot` is not.
->
-> One asymmetry: Anthropic states all three of its bots honour robots.txt, **including `Claude-User`**. robots.txt **may not apply** to `ChatGPT-User`, and generally does not to `Perplexity-User`.
->
-> Allowing retrieval while disallowing `GPTBot` and `ClaudeBot` is a coherent position — cited but not trained on. Do not flag it. The incoherent one is the reverse.
+**Never give a search bot its own `Allow: /` group.** A crawler obeys only the most specific group that names it, so that bot would then ignore Shopify's rules for `/checkout`, `/cart` and `/admin`. Versions 2.0 to 2.4 recommended exactly that.
+
+`Google-Extended` is not a search control. Google says it "doesn't impact a site's inclusion in Google Search", and that AI Overviews are managed in Search Console instead ([source](https://developers.google.com/crawling/docs/google-extended)).
 
 ---
 
-## GEO-L3 — `llms.txt` — RETIRED CHECK, do not flag
-
-**Removed as a scored check in v2.1. Do not emit a finding for a missing `llms.txt`, and do not paste a RIGHT block for it.**
-
-v2.0 scored a missing `llms.txt` as Critical (−10) and listed creating one as a quick win. The 2026 evidence supports neither:
-
-- No major AI provider reads `llms.txt` in production. `GPTBot`, `ClaudeBot`, `PerplexityBot`, `OAI-SearchBot`, and `Google-Extended` overwhelmingly skip it and crawl HTML directly.
-- An Ahrefs study of ~137,000 sites found **97% of `llms.txt` files received zero traffic.** One instrumented domain logged 84 requests to `/llms.txt` out of 62,100 total AI-bot visits — **0.1%**.
-- Google's June 2026 documentation states `llms.txt` has **no effect, positive or negative,** on Search rankings or AI Overviews.
-- Large-scale studies find no relationship between having the file and being cited.
-
-The genuine adopters are documentation sites feeding coding assistants (Cursor, Continue, Cline, MCP integrations). That is not a Shopify storefront use case.
-
-**Where the effort belongs instead — `R-C2`:** a real, crawlable, text-based page for every question a buyer asks before purchasing (shipping, returns, sizing, materials, warranty). That is what ChatGPT's `site:`-scoped fanouts actually retrieve. A store with a polished `llms.txt` and no sizing page has optimized the file nobody reads and skipped the one that gets cited.
-
----
-
-## GEO-H1 — `Organization` schema missing
+## GEO-H1: No Organization structured data
 
 ### WRONG
-```liquid
-{% comment %} no Organization schema anywhere {% endcomment %}
+```html
+<a href="https://instagram.com/brand">Instagram</a>
 ```
 
 ### RIGHT
 ```liquid
-{% comment %} layout/theme.liquid — emit once, on homepage only {% endcomment %}
-{% if template == 'index' %}
+{%- if request.page_type == 'index' -%}
+{%- capture links -%}
+{{ settings.social_instagram_link }}|{{ settings.social_tiktok_link }}|{{ settings.social_facebook_link }}|{{ settings.social_youtube_link }}|{{ settings.social_twitter_link }}
+{%- endcapture -%}
+{%- assign profiles = links | split: '|' -%}
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@type": "Organization",
   "name": {{ shop.name | json }},
-  "url": {{ shop.url | json }},
-  "logo": "https:{{ settings.logo | image_url: width: 600 }}",
-  "description": {{ shop.description | json }},
+  "url": {{ shop.url | json }}
+  {%- if settings.logo != blank -%},
+  "logo": {{ settings.logo | image_url: width: 600 | prepend: 'https:' | json }}
+  {%- endif -%}
+  {%- if shop.description != blank -%},
+  "description": {{ shop.description | json }}
+  {%- endif -%},
   "sameAs": [
-    {{ settings.social_instagram_link | json }},
-    {{ settings.social_tiktok_link | json }},
-    {{ settings.social_facebook_link | json }},
-    {{ settings.social_youtube_link | json }},
-    {{ settings.social_twitter_link | json }}
+    {%- assign comma = '' -%}
+    {%- for profile in profiles -%}
+      {%- if profile != blank -%}{{ comma }}{{ profile | json }}{%- assign comma = ',' -%}{%- endif -%}
+    {%- endfor -%}
   ]
 }
 </script>
-{% endif %}
+{%- endif -%}
 ```
 
 ---
 
-## GEO-M1 — No shipping / returns schema inside `offers`
+## GEO-M1: No shipping or returns details in Product data
 
-### WRONG
-Plain `offers` block without shipping or return details.
+**[merchant action]** Set shipping and returns in Google Merchant Center or Search Console. Google applies them to every product, with no theme code.
 
-### RIGHT
-```liquid
-"offers": {
-  "@type": "Offer",
-  "url": {{ shop.url | append: product.url | json }},
-  "priceCurrency": {{ cart.currency.iso_code | json }},
-  "price": {{ product.selected_or_first_available_variant.price | money_without_currency | strip | json }},
-  "availability": "https://schema.org/InStock",
-  "shippingDetails": {
-    "@type": "OfferShippingDetails",
-    "shippingRate": {
-      "@type": "MonetaryAmount",
-      "value": "0",
-      "currency": {{ cart.currency.iso_code | json }}
-    },
-    "shippingDestination": {
-      "@type": "DefinedRegion",
-      "addressCountry": "{{ localization.country.iso_code }}"
-    },
-    "deliveryTime": {
-      "@type": "ShippingDeliveryTime",
-      "handlingTime": { "@type": "QuantitativeValue", "minValue": 0, "maxValue": 1, "unitCode": "DAY" },
-      "transitTime":  { "@type": "QuantitativeValue", "minValue": 2, "maxValue": 5, "unitCode": "DAY" }
-    }
-  },
-  "hasMerchantReturnPolicy": {
-    "@type": "MerchantReturnPolicy",
-    "applicableCountry": "{{ localization.country.iso_code }}",
-    "returnPolicyCategory": "https://schema.org/MerchantReturnFiniteReturnWindow",
-    "merchantReturnDays": 30,
-    "returnMethod": "https://schema.org/ReturnByMail",
-    "returnFees": "https://schema.org/FreeReturn"
-  }
-}
-```
+Do not paste policy values into the theme. The block in earlier versions declared free shipping and 30-day free returns for whichever store used it. If you applied it, check that every value is true or remove it.
 
 ---
 
-## Liquid pattern — assign once, reference many (M1)
+## APP-C1: Third-party script blocks parsing in `<head>`
+
+Add `async`, unless the vendor says the script must run first (consent tools and some A/B tests do). If an app embed adds the script, change it in the app's settings, because editing the theme will not remove it.
 
 ### WRONG
-```liquid
-{% if product.metafields.custom.badge.value != blank %}
-  <span class="badge">{{ product.metafields.custom.badge.value }}</span>
-  <meta itemprop="badge" content="{{ product.metafields.custom.badge.value }}">
-{% endif %}
+```html
+<script src="https://widget.example.com/app.js"></script>
 ```
 
 ### RIGHT
-```liquid
-{% assign badge = product.metafields.custom.badge.value %}
-{% if badge != blank %}
-  <span class="badge">{{ badge }}</span>
-  <meta itemprop="badge" content="{{ badge }}">
-{% endif %}
+```html
+<script src="https://widget.example.com/app.js" async></script>
 ```
 
 ---
 
-## Inline style override (M3)
-
-### WRONG
-```liquid
-<div style="background-color: #FF6B35; color: #ffffff; padding: 24px;">
-```
-
-### RIGHT
-```liquid
-{% comment %} sections/promo.liquid {% endcomment %}
-<div class="promo-block"
-     style="--promo-bg: {{ section.settings.bg_color }}; --promo-fg: {{ section.settings.text_color }};">
-  …
-</div>
-
-{% schema %}
-{
-  "name": "Promo",
-  "settings": [
-    { "type": "color", "id": "bg_color", "label": "Background", "default": "#FF6B35" },
-    { "type": "color", "id": "text_color", "label": "Text", "default": "#FFFFFF" }
-  ]
-}
-{% endschema %}
-```
-
-```css
-.promo-block {
-  background: var(--promo-bg);
-  color: var(--promo-fg);
-  padding: 1.5rem;
-}
-```
-
----
-
-## L1 — `console.log` left in production JS
-
-### WRONG
-```js
-// assets/cart.js
-console.log('cart updated', cart);
-console.warn('variant', variantId);
-```
-
-### RIGHT
-```js
-// assets/cart.js
-{% comment %} Strip from theme.js or wrap behind a build-time flag {% endcomment %}
-const DEBUG = false;
-const log = (...args) => { if (DEBUG) console.log(...args); };
-
-log('cart updated', cart);
-```
-
----
-
-## APP-C5 — Page builder loading globally
+## APP-C5: Page builder loading globally
 
 Limit: an app **must not reduce storefront Lighthouse performance by more than 10 points** to be listed in the Shopify App Store ([performance docs](https://shopify.dev/docs/apps/build/performance)). Weighted Home 17% / Product 40% / Collection 43%.
 
@@ -981,7 +949,7 @@ Product and collection carry 83% of Shopify's weighting. If the builder must sta
 
 ---
 
-## APP-C6 — Accessibility overlay
+## APP-C6: Accessibility overlay
 
 The FTC [ordered accessiBe to pay $1,000,000](https://www.ftc.gov/news-events/news/press-releases/2025/04/ftc-approves-final-order-requiring-accessibe-pay-1-million) and barred it from claiming its automated product makes sites WCAG-compliant. WebAIM found **67% of screen reader users rate overlays "not effective"** (72% among respondents with a disability).
 
@@ -1040,11 +1008,11 @@ The FTC [ordered accessiBe to pay $1,000,000](https://www.ftc.gov/news-events/ne
 }
 ```
 
-Pair this with `C5` (skip link), `H5` (focus trap), `M2` (alt text), and the heading-hierarchy checks. Those are the actual remediation.
+Pair this with `C5` (skip link), `H5` (focus trap), `S-H5` (alt text), and the heading-hierarchy checks. Those are the actual remediation.
 
 ---
 
-## APP-H7 — Custom web pixel doing too much
+## APP-H7: Custom web pixel doing too much
 
 **No Shopify-published payload cap exists for web pixels.** Do not cite one. The applicable published limits are the Built for Shopify performance ceilings: **LCP ≤ 2.5s, CLS ≤ 0.1, INP ≤ 200ms**, and no more than a 10-point Lighthouse reduction.
 
@@ -1097,12 +1065,3 @@ analytics.subscribe('checkout_completed', (event) => {
 ```
 
 `sendBeacon` survives page unload and needs no retry loop — which is what most oversized custom pixels are actually reimplementing.
-
----
-
-## Notes on using this file
-
-- When you find an issue, **copy the RIGHT block verbatim** into the report under `Fix:`. Do not summarise.
-- If the user's theme uses a different variable name (e.g. `settings.hero_img` instead of `settings.hero_image`), substitute the name but keep the structure.
-- Never invent filter names. If a fix needs a filter not shown here, check `liquid-patterns.md` and `deprecated-apis.md` first.
-- These snippets are **examples** — confirm each one compiles in the merchant's actual context before committing.

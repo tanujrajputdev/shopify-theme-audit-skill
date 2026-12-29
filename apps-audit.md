@@ -15,6 +15,13 @@ Severity model is the same as `audit-checklist.md`: Critical -10, High -5, Mediu
 
 ## How to detect apps
 
+The scanner lists apps for you, from two places:
+
+- **App embeds and blocks the theme editor saved.** `config/settings_data.json` and the JSON templates record each one as `shopify://apps/<app>/blocks/…`, with `"disabled": true` when it is switched off. This is the most reliable list of what the store runs.
+- **Known code** in Liquid files, or in the live HTML with `--url`.
+
+It scores `APP-C1`, `C4`, `C5`, `C6`, `H2` and `M2`. The rest need you to look at the page.
+
 Without theme access (live HTML only), search the rendered source for these signatures:
 
 | App | Signature to grep | Typical category |
@@ -104,7 +111,11 @@ With theme file access, also check:
     document.head.appendChild(s);
   };
   document.getElementById('open-chat').addEventListener('click', loadChat);
-  addEventListener('scroll', () => { if (scrollY > 600) loadChat(); }, { once: true });
+  addEventListener('scroll', function onScroll() {
+    if (scrollY <= 600) return;
+    removeEventListener('scroll', onScroll);
+    loadChat();
+  }, { passive: true });
 </script>
 ```
 
@@ -192,7 +203,7 @@ Shopify measures this as a weighted average across three templates — **Home 17
 **Fix:** Remove the overlay and fix the underlying markup. The overlay is almost always masking findings this audit already reports:
 - `C5` — skip-to-content link
 - `H5` — focus trap on cart drawer / modals
-- `M2` / `S-H5` — image alt text
+- `S-H5` — image alt text
 - Heading hierarchy (`S-H1`, `S-H2`)
 - Colour contrast and visible focus states in theme CSS
 
@@ -387,7 +398,7 @@ analytics.subscribe('checkout_completed', (event) => {
 ---
 
 ### APP-L3: A/B testing tool with anti-flicker snippet > 2s timeout
-**Where to look:** Google Optimize / VWO / Convert anti-flicker code
+**Where to look:** VWO / Convert / Optimizely anti-flicker code. Google Optimize shut down in September 2023, so any of its code left in a theme is dead weight: delete it
 **What to find:** Hide-body snippet with timeout > 2000ms
 **Why it matters:** Anti-flicker hides the page until the test JS loads. A 4s timeout means the user can see a blank page for 4 full seconds if the script is slow.
 **Fix:** Drop timeout to 1500ms maximum.

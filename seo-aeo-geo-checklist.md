@@ -2,7 +2,7 @@
 
 This file extends the main audit with checks for traditional SEO (Google, Bing), Answer Engine Optimization (AEO — ChatGPT, Claude, Perplexity, Gemini answers), and Generative Engine Optimization (GEO — being cited by AI Overviews and LLM-powered search).
 
-Use this checklist alongside `audit-checklist.md`. Each finding follows the same severity model: Critical (−10), High (−5), Medium (−2), Low (−1).
+Use this alongside `audit-checklist.md`. Severity works the same way: Critical (−10), High (−5), Medium (−2), Low (−1). Checks marked **By: scanner** are found by `scripts/audit.mjs` and scored. Everything else needs your judgement and is reported without a score.
 
 ---
 
@@ -16,13 +16,15 @@ Search has split into three layers:
 
 **Above all three sits retrieval.** An answer engine can only cite a page it retrieved, and it can only retrieve a page that sits in an index it queries and is reachable by the bot that fetches it. Schema, headings, and quotable copy are *tie-breakers among candidates that were already retrieved* — they do nothing for a page that was never a candidate in the first place.
 
-Audit in that order: retrieval eligibility (`R-` checks) first, then page-level quotability (`AEO-` / `GEO-`). A theme with flawless FAQ schema behind a blocked retrieval crawler scores well on the old checklist and is invisible in practice.
+Audit in that order: retrieval eligibility (`R-` checks) first, then page-level quotability (`AEO-` / `GEO-`). Perfect structured data behind a blocked crawler is invisible in practice.
 
 ---
 
 ## What changed in August 2026 — read this before running an AEO audit
 
 Two measured changes to ChatGPT Search landed in one week, and they move where the leverage sits.
+
+The figures below were measured by Promptwatch, not published by OpenAI, and were reported by [Search Engine Journal](https://www.searchenginejournal.com/why-reddits-chatgpt-citation-drop-isnt-fully-explained/586479/) and [Semrush](https://www.semrush.com/blog/reddits-citations-in-chatgpt-fall/).
 
 ### 1. ChatGPT started using the `site:` operator at scale (August 8, 2026)
 
@@ -62,49 +64,30 @@ The hedge is first-party content on an owned domain — which is also precisely 
 **Where to look:** `layout/theme.liquid` `<head>`
 **What to find:** A single `<title>` element using the `page_title` global, with `shop.name` as fallback
 **Flag if:** No `<title>` exists, multiple `<title>` tags present, or hardcoded title that does not vary per page
-**Correct pattern:**
-```liquid
-<title>
-  {{ page_title }}
-  {%- if current_tags %} &ndash; {{ 'general.meta.tags' | t: tags: current_tags | join: ', ' }}{% endif -%}
-  {%- if current_page != 1 %} &ndash; {{ 'general.meta.page' | t: page: current_page }}{% endif -%}
-  {%- unless page_title contains shop.name %} &ndash; {{ shop.name }}{% endunless -%}
-</title>
-```
 
 ### S-C2: Missing meta description
 **Where to look:** `layout/theme.liquid` `<head>`
 **What to find:** `<meta name="description" content="...">` using `page_description` with sensible fallbacks
 **Flag if:** No meta description tag, or content is empty on most pages
-**Correct pattern:**
-```liquid
-{%- if page_description -%}
-  <meta name="description" content="{{ page_description | escape }}">
-{%- elsif template contains 'product' -%}
-  <meta name="description" content="{{ product.description | strip_html | truncate: 160 | escape }}">
-{%- elsif template contains 'collection' -%}
-  <meta name="description" content="{{ collection.description | strip_html | truncate: 160 | escape }}">
-{%- else -%}
-  <meta name="description" content="{{ shop.description | default: shop.name | escape }}">
-{%- endif -%}
-```
 
-### S-C3: Missing or incorrect canonical tag
-**Where to look:** `layout/theme.liquid` `<head>`
-**What to find:** `<link rel="canonical" href="{{ canonical_url }}">`
-**Flag if:** No canonical tag, canonical points to a paginated URL, or canonical is hardcoded to a static URL
-**Why it matters:** Without correct canonicals, Shopify variant URLs (`?variant=`), filter URLs, and pagination create duplicate content penalties
+### S-C3: Missing or hardcoded canonical
+**By:** scanner. **Correct:** `<link rel="canonical" href="{{ canonical_url }}">`, unchanged on every page.
+**Flag if:** there is no canonical, or its address is typed in.
+
+### H6 (High): Paginated pages canonicalise to page 1
+**By:** scanner. `canonical_url` keeps `?page=2`, and that is what Google asks for: "give each page its own canonical URL" ([source](https://developers.google.com/search/docs/specialty/ecommerce/pagination-and-incremental-page-loading)). Flag themes that point pages 2 and up at page 1.
+**Versions before 2.5 had this backwards.** A store that applied the old fix should undo it.
 
 ### S-C4: No XML sitemap reference
 **Where to look:** `layout/theme.liquid`
 **What to find:** Shopify auto-generates `/sitemap.xml`. Confirm robots.txt is not blocking it (check via `robots.txt.liquid` if customized).
 **Flag if:** A custom `templates/robots.txt.liquid` exists and blocks `Sitemap: ` directive or disallows `/sitemap.xml`
 
-### S-C5: Product pages missing `Product` JSON-LD
-**Where to look:** `sections/main-product.liquid`, `templates/product.liquid`
-**What to find:** Full Product schema with name, image, description, sku, brand, offers, aggregateRating
-**Flag if:** No Product schema, schema missing `offers`, or schema missing `image`
-**Note:** Shopify's `{{ product | structured_data }}` filter outputs valid Product schema. If the theme uses this, do not flag.
+### S-C5: Product pages missing `Product` data
+**By:** scanner. JSON-LD, microdata and `{{ product | structured_data }}` all count.
+
+### S-C6: Structured data is not valid JSON
+**By:** scanner, with `--url`. One stray comma or quote and search engines ignore the whole block.
 
 ---
 
@@ -125,25 +108,9 @@ The hedge is first-party content on an owned domain — which is also precisely 
 **Where to look:** `layout/theme.liquid` `<head>`, often delegated to `snippets/social-meta-tags.liquid`
 **What to find:** `og:title`, `og:description`, `og:image`, `og:url`, `og:type`
 **Flag if:** Any of these are missing on product or collection pages
-**Correct pattern:**
-```liquid
-<meta property="og:site_name" content="{{ shop.name }}">
-<meta property="og:url" content="{{ canonical_url }}">
-<meta property="og:title" content="{{ page_title | escape }}">
-<meta property="og:type" content="{% if template contains 'product' %}product{% elsif template contains 'article' %}article{% else %}website{% endif %}">
-<meta property="og:description" content="{{ page_description | default: shop.description | default: shop.name | escape }}">
-{%- if page_image -%}
-  <meta property="og:image" content="http:{{ page_image | image_url: width: 1200 }}">
-  <meta property="og:image:secure_url" content="https:{{ page_image | image_url: width: 1200 }}">
-  <meta property="og:image:width" content="1200">
-  <meta property="og:image:height" content="{{ 1200 | divided_by: page_image.aspect_ratio | round }}">
-{%- endif -%}
-```
 
-### S-H4: Twitter Card tags missing
-**Where to look:** `layout/theme.liquid` `<head>`
-**What to find:** `twitter:card`, `twitter:title`, `twitter:description`, `twitter:image`
-**Flag if:** Twitter tags absent — limits social discovery on X and many AI crawlers that read Twitter Card data
+### S-L1 (Low): No `twitter:card` tag
+**By:** scanner. X uses the Open Graph title, description and image, so `twitter:card` is the only extra tag that matters.
 
 ### S-H5: Image alt text missing or generic
 **Where to look:** All `<img>` tags
@@ -151,32 +118,19 @@ The hedge is first-party content on an owned domain — which is also precisely 
 **Flag if:** Alt text is empty on content images, equals the file name, or is generic ("product image")
 **Why it matters:** Alt text feeds Google Images AND is read by LLMs to understand the page
 
-### S-H6: Hreflang missing on multi-region stores
-**Where to look:** `layout/theme.liquid` `<head>`
-**What to find:** `<link rel="alternate" hreflang="...">` for each language/region
-**Flag if:** Store uses Shopify Markets but theme does not output hreflang
-**Correct pattern:**
-```liquid
-{%- for locale in shop.published_locales -%}
-  <link rel="alternate" hreflang="{{ locale.iso_code }}" href="{{ canonical_url | replace: request.locale.iso_code, locale.iso_code }}">
-{%- endfor -%}
-<link rel="alternate" hreflang="x-default" href="{{ canonical_url }}">
-```
-
-### S-H7: Pagination missing `rel="next"` / `rel="prev"` hints in canonical strategy
-**Where to look:** `layout/theme.liquid`, collection templates
-**What to find:** Either self-referencing canonical per page, OR a single canonical to page 1 with appropriate pagination meta
-**Flag if:** All pages canonicalize to page 1 AND pages are non-trivially long (loses indexing depth)
+### S-M7 (Medium): Hand-written hreflang duplicates Shopify's own
+**By:** scanner. Shopify prints hreflang for every market and language through `content_for_header` ([source](https://shopify.dev/docs/storefronts/themes/markets/multiple-currencies-languages)). Theme-made tags duplicate it, and often disagree with it.
+**Do not flag** a theme for having no hreflang. Versions before 2.5 did, and their suggested code built wrong addresses.
 
 ---
 
 ## SEO — MEDIUM SEVERITY (−2 each)
 
 ### S-M1: Title tag length out of range
-**Flag if:** Page titles are longer than 60 characters (Google truncates) or shorter than 30 (under-optimized)
+**By:** scanner, with `--url`. Listed for review, not scored. Flags titles under 15 or over 65 characters. Those limits are this audit's own; Google cuts titles by width, not by character count.
 
 ### S-M2: Meta description length out of range
-**Flag if:** Descriptions over 160 characters or under 70
+**By:** scanner, with `--url`. Listed for review, not scored. Flags descriptions under 50 or over 170 characters. Those limits are this audit's own.
 
 ### S-M3: URL handles include stop words or are over-long
 **Where to look:** Product and collection handles
@@ -189,12 +143,6 @@ The hedge is first-party content on an owned domain — which is also precisely 
 ### S-M5: Robots meta tag missing on noindex-worthy pages
 **Where to look:** `layout/theme.liquid`, `templates/search.liquid`, `templates/customers/*.liquid`
 **Flag if:** Customer account pages, internal search results, or cart page are indexable
-**Correct pattern for non-indexable pages:**
-```liquid
-{%- if template == 'search' or template contains 'customers' or template == 'cart' -%}
-  <meta name="robots" content="noindex, follow">
-{%- endif -%}
-```
 
 ### S-M6: Header logo using `<img>` without semantic markup
 **Flag if:** Logo `<img>` is not inside a link to `/` with proper alt text equal to `shop.name`
@@ -207,43 +155,27 @@ Run this tier first. Every AEO and GEO check below is a tie-breaker among pages 
 
 Some items here are **store-level, not theme-level**. Flag them anyway, and label them `[merchant action]` in the report so the merchant knows it is not a code fix. An audit that stays silent about a blocking store-level problem because it is out of theme scope is not doing its job.
 
-### R-C1 (Critical): Retrieval crawler blocked or not explicitly allowed
-**Where to look:** `templates/robots.txt.liquid` (if customized)
-**What to find:** `OAI-SearchBot` **and** `Claude-SearchBot` explicitly allowed
-**Flag if:** Either retrieval bot is disallowed or absent — including the common case of a file that lists `GPTBot` and `ClaudeBot` (both training crawlers) and neither search crawler
-**Why it matters:** These are different bots with different jobs, and conflating them is the most common AEO mistake in the wild:
+### R-C1 (Critical): AI search crawler blocked in robots.txt
+**By:** scanner. It works out the rules the way a crawler does, so trust it over a text search.
+**Flag if:** `OAI-SearchBot`, `Claude-SearchBot` or `PerplexityBot` cannot fetch a product page.
+**Do not flag:** a file that never names these bots. They then follow the `*` group, and Shopify's default allows product pages. Versions before 2.5 treated "not mentioned" as "blocked", which was a false Critical.
 
-Each major provider runs **three separate crawlers** with three different jobs. Blocking one does not block the others. Treating a provider as having a single bot is the single most common AEO mistake, and it fails in both directions — blocking citations while intending to block training, or the reverse.
+Each provider runs separate crawlers, and blocking one does not block the others:
 
-| Bot | Operator | Job | Blocking it costs you |
+| Bot | Operator | Job | Blocking it costs |
 |---|---|---|---|
-| **Retrieval — these gate citations** | | | |
-| `OAI-SearchBot` | OpenAI | Builds/refreshes the **search** index behind ChatGPT Search citations | **ChatGPT Search visibility** |
-| `Claude-SearchBot` | Anthropic | Indexes content for **Claude's search results** | **Claude search citations** |
-| `PerplexityBot` | Perplexity | Perplexity's search index | **Perplexity citations** |
-| **User-initiated fetch** | | | |
-| `ChatGPT-User` | OpenAI | Fetches a page when a ChatGPT **user** action requires it live | Live fetches during a user's session |
-| `Claude-User` | Anthropic | Fetches a page when a Claude **user** asks about it | Live fetches during a user's session |
-| **Training — separate decision** | | | |
-| `GPTBot` | OpenAI | Crawls for **model training** | Training-corpus inclusion **only** |
-| `ClaudeBot` | Anthropic | Crawls for **model training** | Training-corpus inclusion **only** |
-| `CCBot` | Common Crawl | Open crawl corpus used by many trainers | Training-corpus inclusion |
-| **Dual-purpose** | | | |
-| `Google-Extended` | Google | Gemini training **and** grounding in AI Overviews / AI Mode | Both training and AI Overview eligibility |
+| `OAI-SearchBot` | OpenAI | ChatGPT search | **ChatGPT citations** |
+| `Claude-SearchBot` | Anthropic | Claude search | **Claude citations** |
+| `PerplexityBot` | Perplexity | Perplexity search | **Perplexity citations** |
+| `ChatGPT-User`, `Claude-User` | OpenAI, Anthropic | Fetch a page when a user asks | Live lookups |
+| `GPTBot`, `ClaudeBot`, `CCBot` | OpenAI, Anthropic, Common Crawl | Training data | Training use **only** |
+| `Google-Extended` | Google | Gemini training and grounding outside Search | **Nothing in Google Search** |
 
-**Read the table by column, not by vendor.** The two mistakes it prevents:
-
-1. **Allowing `GPTBot` while blocking `OAI-SearchBot`** opts a store **into** training and **out of** citations — the exact inverse of what almost every merchant wants.
-2. **Allowing or blocking `ClaudeBot` alone** and assuming it settles Anthropic. It does not. `ClaudeBot` is the **training** crawler. Blocking it has **no effect on Claude citations** — that is `Claude-SearchBot`. This is the mirror image of mistake 1, and it is just as common.
-
-**Do not tell a merchant that blocking `GPTBot` removes them from ChatGPT's answers.** It does not. `GPTBot` is training-only; answer visibility is gated by `OAI-SearchBot` and `ChatGPT-User`. The same correction applies to `ClaudeBot` and Claude.
-
-**One asymmetry worth knowing:** Anthropic states that **all three** of its crawlers honour robots.txt, **including `Claude-User`**. OpenAI and Perplexity draw a sharper line on user-initiated fetchers — robots.txt **may not apply** to `ChatGPT-User`, and generally does not apply to `Perplexity-User`. So a robots.txt block on `Claude-User` is reliable in a way the same block on `ChatGPT-User` is not. Do not promise a merchant that they can robots.txt their way out of user-initiated fetches on every platform.
-
-**Legacy agents:** `Claude-Web` and `anthropic-ai` are deprecated. Harmless to leave in a robots.txt, but they are not a substitute for `Claude-SearchBot` — a file listing only those is functionally missing Anthropic's retrieval bot.
-
-Since the August 8 shift, retrieval bots gate more than before: site:-scoped fanouts have to actually fetch from your domain.
-**Severity note:** This supersedes the old `GEO-C1`, which omitted `OAI-SearchBot` and treated `ClaudeBot` as Anthropic's only crawler. See `GEO-C1` below for the corrected allow-block.
+- **Name the bot and what it controls.** "Blocked from AI crawlers" is not a finding.
+- Blocking `GPTBot` does not remove a store from ChatGPT's answers. The same goes for `ClaudeBot` and Claude.
+- `Google-Extended` does not control AI Overviews. Google handles that in Search Console ([source](https://developers.google.com/crawling/docs/google-extended)). Versions before 2.5 said otherwise.
+- Allowing search bots and blocking training bots is a sound choice. Do not flag it. The reverse is almost always a mistake.
+- Anthropic says `Claude-User` obeys robots.txt. It may not apply to `ChatGPT-User` or `Perplexity-User`, so do not promise a merchant it will.
 
 ### R-C2 (Critical): Domain cannot answer its own site:-scoped questions
 **Where to look:** `templates/`, `pages/`, store navigation — the set of pages that exist at all
@@ -281,7 +213,7 @@ Since the August 8 shift, retrieval bots gate more than before: site:-scoped fan
 ### R-H2 (High): Answer content requires JavaScript to appear
 **Where to look:** Any content that satisfies an `R-C2` row — policies, specs, sizing, reviews
 **Flag if:** The content is injected client-side, lives in an accordion whose panel is empty until clicked, or is loaded from a third-party script
-**Why it matters:** Retrieval crawlers largely do not execute JavaScript. Content that a human sees and a crawler does not is content that cannot be cited. This overlaps `GEO-H3` but is scored here because since August 8 it now blocks *scoped* retrieval, not just general crawling.
+**Why it matters:** Retrieval crawlers largely do not execute JavaScript. Content that a human sees and a crawler does not is content that cannot be cited. Since August 8 it also blocks *scoped* retrieval, not only general crawling.
 **How to verify:** View source (not inspector) and search for the text. If it is absent from the raw HTML, it is invisible to retrieval.
 
 ---
@@ -289,37 +221,6 @@ Since the August 8 shift, retrieval bots gate more than before: site:-scoped fan
 ## AEO — ANSWER ENGINE OPTIMIZATION
 
 AEO optimizes the page for being quoted verbatim by ChatGPT, Claude, Perplexity, and Gemini when users ask product research questions. The mechanic is different from SEO: the model needs short, factual, well-attributed statements it can pull as a citation.
-
-### AEO-C1 (Critical): No FAQ schema on product or info pages
-**Where to look:** `sections/main-product.liquid`, `templates/page.faq.liquid`, FAQ accordion sections
-**What to find:** `FAQPage` JSON-LD with question/answer pairs
-**Flag if:** Theme renders FAQ accordion UI but does not emit `FAQPage` schema
-**Why it matters:** FAQ schema gives answer engines clean, pre-segmented question/answer pairs to quote, and it is cheap to emit when the accordion UI already exists.
-**Calibration (revised v2.1):** Earlier versions of this checklist called FAQ schema "the single highest-leverage AEO signal." That overstated it. Google retired FAQ rich results for most sites, and schema is a *tie-breaker among retrieved pages* — it cannot rescue a page that retrieval never reached. Since the August 8 fanout shift, the higher-leverage work is `R-C2`: making sure a page answering the question exists on the domain at all. Emit the schema — it is 15 minutes and it helps at the margin — but fix retrieval eligibility first.
-**Note:** The *content* of the FAQ matters more than the markup. A `FAQPage` block wrapping vague marketing answers is worth less than plain HTML answering a real buyer question specifically.
-**Correct pattern:**
-```liquid
-{%- if section.blocks.size > 0 -%}
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "FAQPage",
-  "mainEntity": [
-    {%- for block in section.blocks -%}
-      {
-        "@type": "Question",
-        "name": {{ block.settings.question | json }},
-        "acceptedAnswer": {
-          "@type": "Answer",
-          "text": {{ block.settings.answer | strip_html | json }}
-        }
-      }{%- unless forloop.last -%},{%- endunless -%}
-    {%- endfor -%}
-  ]
-}
-</script>
-{%- endif -%}
-```
 
 ### AEO-C2 (Critical): No clear, factual product summary block
 **Where to look:** `sections/main-product.liquid`, top of product description
@@ -331,55 +232,9 @@ AEO optimizes the page for being quoted verbatim by ChatGPT, Claude, Perplexity,
 **Where to look:** Product templates, metafield-rendering snippets
 **What to find:** A specifications section using `<dl><dt><dd>` semantic markup, OR a clear table, OR metafields surfaced as `additionalProperty` in Product schema
 **Flag if:** Product specs (dimensions, materials, weight, capacity) are buried in prose paragraphs
-**Correct pattern — specs as PropertyValue:**
-```liquid
-{%- assign specs = product.metafields.custom.specifications.value -%}
-{%- if specs != blank -%}
-<dl class="product-specs">
-  {%- for spec in specs -%}
-    <dt>{{ spec.name }}</dt>
-    <dd>{{ spec.value }}</dd>
-  {%- endfor -%}
-</dl>
-{%- endif -%}
-```
-And in Product schema:
-```liquid
-"additionalProperty": [
-  {%- for spec in specs -%}
-    {
-      "@type": "PropertyValue",
-      "name": {{ spec.name | json }},
-      "value": {{ spec.value | json }}
-    }{%- unless forloop.last -%},{%- endunless -%}
-  {%- endfor -%}
-]
-```
 
-### AEO-H2 (High): No `HowTo` schema on instruction or usage pages
-**Where to look:** Blog articles, "how to use" pages, care instruction pages
-**Flag if:** Step-by-step content exists in HTML but no `HowTo` schema is emitted
-**Why it matters:** AI Overviews surface HowTo schema heavily for instructional queries
-
-### AEO-L2 (Low): No Speakable schema — *demoted from High in v2.1*
-**Where to look:** Blog articles, FAQ pages
-**What to find:** `speakable` property on Article schema marking the summary CSS selector
-**Status:** Google restricts `speakable` to a narrow set of news publishers and it has no demonstrated effect on ecommerce AI citations. Scoring it as High (−5) was not defensible.
-**Flag if:** Only when the store publishes news-style editorial content and the merchant has asked about voice surfaces. Otherwise skip.
-**Scoring:** Low (−1), or omit.
-**Correct pattern:**
-```liquid
-"speakable": {
-  "@type": "SpeakableSpecification",
-  "cssSelector": [".article-summary", ".article-tldr"]
-}
-```
-
-### AEO-H4 (High): No author or publisher signals (E-E-A-T)
-**Where to look:** `sections/main-article.liquid`, `templates/blog.liquid`
-**What to find:** `Article` schema with `author` (Person) and `publisher` (Organization) including `logo`
-**Flag if:** Blog posts emit no Article schema or omit author/publisher
-**Why it matters:** Google's E-E-A-T signals and LLM trust scoring both depend on identifiable authorship
+### AEO-H4 (High): Articles have no Article structured data
+**By:** scanner. `{{ article | structured_data }}` covers author, dates and publisher in one line.
 
 ### AEO-M1 (Medium): No `dateModified` on content pages
 **Where to look:** Blog and article templates
@@ -404,147 +259,20 @@ And in Product schema:
 
 GEO is about being included when an LLM-powered surface (Google AI Overviews, Bing Copilot, ChatGPT search, Perplexity) generates a shopping answer. The page needs to be crawlable, parseable, and trustable by the model's retriever.
 
-### GEO-C1 (Critical): `robots.txt.liquid` blocks AI crawlers without intent
-**Where to look:** `templates/robots.txt.liquid` (if customized)
-**What to find:** Explicit rules for the **retrieval** bots (`OAI-SearchBot`, `Claude-SearchBot`, `PerplexityBot`) and `Google-Extended`, with the **training** bots (`GPTBot`, `ClaudeBot`) handled as a separate decision
-**Flag if:** AI crawlers are disallowed without the merchant having made a deliberate choice to opt out — **or** if the file allows `GPTBot` but omits `OAI-SearchBot` (see `R-C1` for why these are not the same thing)
-**Why it matters:** Many themes carry over copy-pasted robots.txt blocks from 2023 SEO advice that fully blocked AI crawlers. If the merchant *wants* GEO visibility, these must be removed.
+### GEO-H1 (High): No Organization structured data
+**By:** scanner. Name, address, logo and `sameAs` links to the brand's social profiles, on the homepage. It tells search engines which brand this is.
 
-> **Corrected in v2.1, corrected again in v2.3.** Two rounds of the same mistake, stated plainly:
->
-> - **v2.0** recommended an allow-block that omitted `OAI-SearchBot`, opting stores into training and out of ChatGPT Search citations.
-> - **v2.1** fixed OpenAI but repeated the identical error on Anthropic — it listed `ClaudeBot` as Anthropic's single crawler and placed it in the *retrieval* group. `ClaudeBot` is the **training** crawler. `Claude-SearchBot` (citations) and `Claude-User` (user fetches) were missing entirely.
->
-> **If you applied either version's robots.txt recommendation, re-check the file against the block below.**
-
-**Default recommendation (allow):**
-```liquid
-# In templates/robots.txt.liquid
-{% for group in robots.default_groups %}
-  {{- group.user_agent }}
-  {% for rule in group.rules %}
-    {{- rule }}
-  {% endfor %}
-  {% if group.sitemap %}
-    {{- group.sitemap }}
-  {% endif %}
-{% endfor %}
-
-# AI crawlers share ONE group that repeats Shopify's default path rules.
-# A crawler obeys only the most specific group that names it, so a separate
-# "User-agent: OAI-SearchBot" + "Allow: /" group would let that bot into
-# /checkout, /cart and /admin. Comment lines between user-agents are ignored.
-
-# --- RETRIEVAL: these gate whether the store can be CITED ---
-User-agent: OAI-SearchBot
-User-agent: Claude-SearchBot
-User-agent: PerplexityBot
-# --- USER-INITIATED FETCH ---
-User-agent: ChatGPT-User
-User-agent: Claude-User
-# --- DUAL: Gemini training AND AI Overviews grounding ---
-User-agent: Google-Extended
-# --- TRAINING: separate decision. To opt out, move these into their own group with "Disallow: /" ---
-User-agent: GPTBot
-User-agent: ClaudeBot
-User-agent: CCBot
-{%- for group in robots.default_groups -%}
-  {%- if group.user_agent.value == '*' -%}
-    {%- for rule in group.rules %}
-{{ rule }}
-    {%- endfor -%}
-  {%- endif -%}
-{%- endfor %}
-```
-**Note on merchant intent:** Allowing the retrieval bots while disallowing `GPTBot` **and** `ClaudeBot` is a coherent, defensible position — cited but not trained on. Do not flag that combination as an error; it is a deliberate and increasingly common choice. The incoherent combination is the reverse: training allowed, citations blocked.
-
-**When you report this, name the specific bot.** "Blocked from AI crawlers" is not an actionable finding and is usually wrong in detail. "Blocks `Claude-SearchBot`, so the store cannot be cited in Claude's search results — `ClaudeBot` is separately blocked, which only affects training" is.
-
-### GEO-L3 (Low): No `llms.txt` — *demoted from Critical in v2.1; do not deduct 10 points for this*
-**Where to look:** `templates/page.llms.liquid`, or a static `llms.txt` served from the domain
-**Status:** **Retired as a Critical check. The evidence does not support it.**
-
-Earlier versions of this checklist scored a missing `llms.txt` as Critical (−10). That was wrong, and it cost audited stores ten points for the absence of a file that does essentially nothing. What the 2026 data actually shows:
-
-- No major AI provider reads `llms.txt` in production. `OAI-SearchBot`, `Claude-SearchBot`, `PerplexityBot`, `GPTBot`, `ClaudeBot`, and `Google-Extended` overwhelmingly skip it and crawl HTML directly.
-- An Ahrefs study of ~137,000 sites found **97% of `llms.txt` files received zero traffic**. One instrumented domain logged 84 requests to `/llms.txt` out of 62,100 total AI-bot visits — **0.1%**.
-- Google's June 2026 documentation update states `llms.txt` has **no effect, positive or negative**, on Search rankings or AI Overviews.
-- Large-scale studies find no relationship between having the file and being cited.
-
-**Flag if:** Nothing. Do not flag its absence.
-**Mention only if:** The merchant asks about it directly, or already maintains one and is allocating real effort to it — in which case tell them the effort is better spent on `R-C2` (domain coverage gaps), which is the check that actually feeds ChatGPT's site:-scoped fanouts.
-**The one real exception:** Documentation sites serving coding assistants (Cursor, Continue, Cline, MCP integrations) genuinely consume `llms.txt`. That is not a Shopify storefront use case.
-**Scoring:** Low (−1) at most, and only when the merchant has explicitly stated they want it. Default: omit from the report entirely.
-
-### GEO-H1 (High): Brand `Organization` schema absent or incomplete
-**Where to look:** `layout/theme.liquid` or `snippets/organization-schema.liquid`
-**What to find:** `Organization` schema with `name`, `url`, `logo`, `sameAs` (social profiles), `contactPoint`
-**Flag if:** No Organization schema, or it omits `logo` or `sameAs`
-**Why it matters:** LLMs need to disambiguate the brand. Without Organization schema and social profile links, the store risks being confused with similarly-named entities.
-**Correct pattern:**
-```liquid
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "Organization",
-  "name": {{ shop.name | json }},
-  "url": {{ shop.url | json }},
-  "logo": {{ settings.logo | image_url: width: 600 | prepend: 'https:' | json }},
-  "sameAs": [
-    {%- if settings.social_instagram_link != blank -%}{{ settings.social_instagram_link | json }},{%- endif -%}
-    {%- if settings.social_twitter_link != blank -%}{{ settings.social_twitter_link | json }},{%- endif -%}
-    {%- if settings.social_facebook_link != blank -%}{{ settings.social_facebook_link | json }}{%- endif -%}
-  ],
-  "contactPoint": {
-    "@type": "ContactPoint",
-    "contactType": "customer service",
-    "email": {{ shop.email | json }}
-  }
-}
-</script>
-```
-
-### GEO-H2 (High): No `BreadcrumbList` schema
-**Where to look:** Product and collection templates
-**Flag if:** Breadcrumb UI exists but no JSON-LD `BreadcrumbList` is emitted
-**Why it matters:** Breadcrumbs are how LLM retrievers understand a product's place in the catalog hierarchy
-
-### GEO-H3 (High): Critical content inside JavaScript-rendered DOM
-**Where to look:** Product details, pricing, reviews
-**Flag if:** Price, description, or reviews are hydrated by JS post-load
-**Why it matters:** The retrieval crawlers that gate citations — `OAI-SearchBot`, `Claude-SearchBot`, `PerplexityBot` — do not execute JavaScript. Content rendered after page load is invisible to them, and therefore uncitable.
+### M5 (Medium): Breadcrumbs without BreadcrumbList data
+**By:** scanner. Flag only when breadcrumbs are visible but not marked up.
 
 ### GEO-H4 (High): Brand description thin or only in image form
 **Where to look:** Homepage, `/pages/about`
 **Flag if:** The "about" page is mostly imagery with little crawlable text describing what the brand sells, where it ships, founding story, materials
 **Why it matters:** When an LLM is asked "tell me about [brand]", it needs text to quote. Image-only "about" pages produce empty or hallucinated answers.
 
-### GEO-M1 (Medium): No shipping, returns, or policy page schema
-**Where to look:** `shop.shipping_policy`, `shop.refund_policy`
-**Flag if:** Policy pages exist but are not referenced from Product schema `shippingDetails` and `hasMerchantReturnPolicy`
-**Correct pattern in Product schema:**
-```liquid
-"shippingDetails": {
-  "@type": "OfferShippingDetails",
-  "shippingDestination": {
-    "@type": "DefinedRegion",
-    "addressCountry": "US"
-  },
-  "shippingRate": {
-    "@type": "MonetaryAmount",
-    "value": "0",
-    "currency": "USD"
-  }
-},
-"hasMerchantReturnPolicy": {
-  "@type": "MerchantReturnPolicy",
-  "applicableCountry": "US",
-  "returnPolicyCategory": "https://schema.org/MerchantReturnFiniteReturnWindow",
-  "merchantReturnDays": 30,
-  "returnMethod": "https://schema.org/ReturnByMail",
-  "returnFees": "https://schema.org/FreeReturn"
-}
-```
+### GEO-M1 (Medium): No shipping or returns details in Product data
+**By:** you. **[merchant action]** Set both in Google Merchant Center or Search Console.
+**Never write policy values into a theme yourself.** Free shipping or a 30-day window in structured data is a public claim, and only the merchant knows if it is true.
 
 ### GEO-M2 (Medium): No mention of materials, origin, or specifics in machine-readable form
 **Flag if:** Product copy says "ethically made" but no `countryOfOrigin`, `material`, or sustainability fields are in schema or metafields
@@ -553,11 +281,22 @@ Earlier versions of this checklist scored a missing `llms.txt` as Critical (−1
 **Flag if:** Image filenames are `IMG_0234.jpg` rather than `aurora-22l-waterproof-backpack-navy.jpg`
 **Why it matters:** Image URLs and alt text are how multimodal models understand product visuals
 
-### GEO-L1 (Low): No `Article` or `BlogPosting` schema on blog content
-**Flag if:** Blog posts have no Article schema — limits citation in LLM-driven content research
-
 ### GEO-L2 (Low): No structured contact information in footer
 **Flag if:** Footer omits machine-readable address, phone, or contact link
+
+---
+
+## RETIRED CHECKS: do not flag these
+
+| Check | Why it went |
+|---|---|
+| FAQ schema (`AEO-C1`) | Google removed FAQ rich results on 7 May 2026 and says its AI features need no special markup ([source](https://developers.google.com/search/updates)). A clear, visible FAQ is still worth having. |
+| HowTo schema (`AEO-H2`) | Google retired HowTo rich results in September 2023. |
+| Speakable (`AEO-L2`) | Limited to news publishers. |
+| Missing hreflang (`S-H6`) | Shopify adds it. See `S-M7`. |
+| `rel=next/prev` (`S-H7`) | Google does not use it. |
+| `llms.txt` (`GEO-L3`) | Shopify serves `/llms.txt` and `/agents.md` on every store ([source](https://shopify.dev/docs/storefronts/themes/architecture/templates/agents-md-liquid)), and Google Search ignores both. If a theme has its own `agents.md.liquid`, check that it is still accurate, because it replaces Shopify's maintained version. |
+| `GEO-C1`, `GEO-H2`, `GEO-H3`, `GEO-L1` | Duplicates of `R-C1`, `M5`, `R-H2` and `AEO-H4`. Each defect was being scored twice. |
 
 ---
 
@@ -565,14 +304,12 @@ Earlier versions of this checklist scored a missing `llms.txt` as Critical (−1
 
 Note when any of the following is correctly implemented:
 - Title and meta description templating that varies per page
-- Canonical tag correctly handling pagination and variants
+- `canonical_url` used unchanged, so each paginated page is its own canonical
 - Product schema using `{{ product | structured_data }}` or hand-rolled equivalent
-- FAQ schema emitted alongside FAQ accordion UI
 - Organization schema with `sameAs` social profiles populated
 - BreadcrumbList schema matching visible breadcrumb UI
-- Hreflang tags on multi-region stores
 - Open Graph and Twitter Card tags on every template
-- **Retrieval crawlers allowed in robots.txt — specifically `OAI-SearchBot` and `Claude-SearchBot`, not just the training crawlers `GPTBot` and `ClaudeBot`**
+- AI search crawlers can reach product pages (`OAI-SearchBot`, `Claude-SearchBot`, `PerplexityBot`)
 - **A dedicated on-domain page exists for shipping, returns, sizing, and materials (satisfies site:-scoped fanouts)**
 - **Reviews and specs rendered server-side into HTML rather than injected by a third-party widget**
 - `dateModified` on article schema and visible "last updated" in UI

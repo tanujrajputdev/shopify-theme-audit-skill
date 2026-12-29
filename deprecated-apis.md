@@ -1,124 +1,52 @@
-# Shopify Deprecated APIs and Current Replacements
+# Deprecated Shopify Liquid
 
-Flag every deprecated API during audits. Always show the exact replacement, not just the filter name.
+Checked on 29 December 2026 against Shopify's own machine-readable reference, [theme-liquid-docs](https://github.com/Shopify/theme-liquid-docs). If something is not listed here, check there before you call it deprecated.
 
----
+Deprecated means "replace when you are working nearby". It does not mean "broken". Shopify gives no removal dates for these.
 
-## Image Filters
+## Filters
 
-| Deprecated | Current | Status |
-|---|---|---|
-| `img_url` | `image_url` | Deprecated Sept 2023 — will be removed |
-| `img_tag` | Use `<img>` with `image_url` manually | Deprecated |
-| `product_img_url` | `image_url` | Deprecated |
-
----
-
-## Money Filters
-
-| Deprecated | Current |
+| Deprecated | Use |
 |---|---|
-| `money_format` | `money` |
-| Use `shop.money_format` in JS | Use `Shopify.money_format` — still valid |
+| `img_url`, `product_img_url`, `collection_img_url`, `article_img_url` | `image_url` |
+| `img_tag` | `image_tag` |
+| `hex_to_rgba` | `color_to_rgb` or `color_modify` |
+| `currency_selector` | The localization form |
 
----
+## Tags
 
-## URL Filters
-
-| Deprecated | Current |
+| Deprecated | Use |
 |---|---|
-| `product_url` (shorthand) | `product.url` property |
-| Hardcoded `/products/{{ product.handle }}` | `{{ product.url }}` |
+| `{% include %}` | `{% render %}`, passing in each variable the snippet needs |
 
----
+## Objects and properties
 
-## AJAX API (JavaScript)
-
-| Deprecated | Current |
+| Deprecated | Use |
 |---|---|
-| `jQuery.getJSON('/cart.js')` | `fetch('/cart.js').then(r => r.json())` |
-| `$.ajax` for cart operations | `fetch` with appropriate headers |
-| `Shopify.formatMoney()` from old CDN | Include `shopify_currency.js` from theme or use Intl.NumberFormat |
+| `line_item.price`, `line_item.line_price` | `line_item.final_price`, `line_item.final_line_price` |
+| `line_item.total_discount` | `line_item.line_level_total_discount` |
+| `cart.discounts` | `cart.discount_applications` |
+| `line_item.discounts` | `line_item.discount_allocations` |
+| `variant.option1`, `option2`, `option3` | `variant.options` |
+| `shop.enabled_locales` | `shop.published_locales` |
+| `shop.locale` | `request.locale` |
+| `shop.metaobjects` | `metaobjects` |
 
----
+The scanner checks filters and tags. Look for the properties by hand when you review cart and product code.
 
-## Theme Architecture
+## Often called deprecated, but not
 
-| Old (1.0) | Current (2.0) |
+- **`linklists`** is the correct object for menus. `link_lists` does not exist. Versions before 2.5 had these the wrong way round.
+- **`all_products['handle']`** works, up to 20 different handles per page.
+- **`{% section 'header' %}`** in a layout is still valid. Section groups (`{% sections 'header-group' %}`) let merchants add sections there, which is a better reason to move.
+
+## Which architecture is it?
+
+| Signs | Architecture |
 |---|---|
-| `{% section 'header' %}` in templates | `{% sections 'header-group' %}` or JSON templates |
-| `.liquid` templates only | JSON templates (e.g. `product.json`) with section references |
-| Global sections in `layout/theme.liquid` | Section groups in JSON templates |
-| `settings_data.json` editing for customization | Theme editor via sections and blocks |
+| `templates/*.json` | Online Store 2.0 |
+| `templates/*.json` and a `blocks/` folder | Online Store 2.0 with theme blocks |
+| `.liquid` templates that use `{% block %}` tags | The newer Liquid format, as in Shopify's Skeleton theme |
+| `.liquid` templates only, no `{% block %}` tags | Legacy 1.0 |
 
-**How to detect theme version:**
-- Online Store 2.0: `templates/product.json` exists (not just `product.liquid`)
-- 1.0: Only `.liquid` files in `templates/`, no JSON templates
-
----
-
-## Liquid Tags and Objects
-
-| Deprecated | Current |
-|---|---|
-| `{% include 'snippet-name' %}` | `{% render 'snippet-name' %}` |
-| `linklists` object | `link_lists` object (both still work, `linklists` is the old form) |
-| `all_products['handle'].price` | Still works but expensive — avoid in loops |
-
-**Important note on `include` vs `render`:**
-`{% include %}` gives the snippet full access to the parent template's variables. `{% render %}` creates an isolated scope — variables must be explicitly passed. `{% render %}` is the correct current pattern and is required for section blocks.
-
-```liquid
-{% comment %} INCORRECT (old pattern) {% endcomment %}
-{% include 'product-card' %}
-
-{% comment %} CORRECT (current pattern) {% endcomment %}
-{% render 'product-card', product: product, show_vendor: section.settings.show_vendor %}
-```
-
----
-
-## Cart API
-
-| Deprecated | Current |
-|---|---|
-| `CartJS` library | Native Shopify Fetch API + `sections` parameter |
-| Re-rendering cart via full page reload | Section rendering API: `fetch('/cart/add.js', { body: formData })` + `sections: ['cart-items']` |
-
-**Correct cart add with section rendering:**
-```javascript
-fetch('/cart/add.js', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({
-    id: variantId,
-    quantity: 1,
-    sections: ['cart-drawer', 'cart-icon-bubble'],
-  }),
-})
-.then(response => response.json())
-.then(data => {
-  // data.sections contains pre-rendered HTML for each section
-  document.getElementById('cart-drawer').innerHTML = data.sections['cart-drawer'];
-});
-```
-
----
-
-## Predictive Search
-
-| Deprecated | Current |
-|---|---|
-| Custom search implementation via `/search?type=product&q=` | Shopify Predictive Search API: `GET /search/suggest.json?q=query&resources[type]=product` |
-
----
-
-## Theme Check (run before submitting to Shopify Theme Store)
-
-If the theme is being submitted to the Shopify Theme Store or given to a client who will submit it, flag any patterns that fail Shopify Theme Check:
-
-1. `{% include %}` instead of `{% render %}` — fails Theme Check
-2. Direct access to `all_products` in loops — flagged as performance issue
-3. JavaScript in Liquid files (should be in `assets/`) — flagged
-4. Hardcoded store-specific content — flagged
-5. Missing required sections: `header`, `footer`, `password`, `gift-card`, `404`
+Do not call a theme legacy just because its templates are `.liquid` files.
