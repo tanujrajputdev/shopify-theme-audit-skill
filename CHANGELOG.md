@@ -4,7 +4,74 @@ This file documents what changed between versions and how much more the current 
 
 ---
 
-## v2.4 — November 2026 (current)
+## v2.5.0 — December 2026 (current)
+
+**The audit now runs on a scanner, and the advice has been checked against Shopify's and Google's current documentation. Several old recommendations were wrong.**
+
+### Undo these if you applied them
+
+| Old advice | Why it was wrong | What to do |
+|---|---|---|
+| `H6`: point the canonical of page 2 and later at page 1 | Google says the opposite: each page needs [its own canonical](https://developers.google.com/search/docs/specialty/ecommerce/pagination-and-incremental-page-loading) | Use `{{ canonical_url }}` |
+| `S-H6`: add hreflang tags by hand | Shopify already prints them through [`content_for_header`](https://shopify.dev/docs/storefronts/themes/markets/multiple-currencies-languages), so yours are duplicates | Remove them |
+| `GEO-M1`: paste the shipping and returns block | It declared free shipping and free 30-day returns for any store that pasted it | Remove it, or replace the values with your real policy |
+| `GEO-C1`: a robots.txt group per AI bot containing only `Allow: /` | Those bots then ignored Shopify's `/checkout` and `/cart` rules | Use the block from `explain R-C1`. It is shorter than the one in v2.4.1 |
+| Use `link_lists` for menus | That object does not exist | Use [`linklists`](https://github.com/Shopify/theme-liquid-docs) |
+| Allow `Google-Extended` to appear in AI Overviews | [It does not control them](https://developers.google.com/crawling/docs/google-extended) | Nothing to undo. The rule only affects Gemini training and grounding outside Search |
+
+Several "RIGHT" examples also did not work. They used `template.sections`, which does not exist, put `| json` inside a quoted attribute, printed prices over 999 with a comma, or built a broken author address. All are fixed, and a test now runs every example through the scanner and Shopify's Theme Check.
+
+### New
+
+- **A scanner**, `scripts/audit.mjs`. Exact files and lines in about a second. Node 18 or later, no dependencies, and it never writes to the theme.
+- **Live store audits.** `--url` reads the home page, a product and a collection without JavaScript, plus robots.txt and the policy pages.
+- **Proof.** `--baseline` compares two runs and lists what was fixed, what is left and what is new.
+- **A build check.** `--fail-on high` stops a pull request that adds a serious problem.
+- **Fixes on demand.** `explain <ID>` prints one check and its fix, so Claude no longer reads every checklist before it starts. The files it loads up front went from about 148 KB to about 6 KB.
+- **False alarms can be recorded** in `.theme-audit.json`, with a reason.
+- **New checks**, including unescaped search terms (`SEC-C1`), private keys stored in a theme (`SEC-C2`) and a lazy-loaded first image (`H8`).
+- **Tests**, with planted problems, decoys and a clean theme.
+
+### Scores are not comparable with earlier versions
+
+- Only scanner findings are scored. Claude's own judgement is reported separately.
+- Each failed check costs points once. Six defects used to be counted twice under two IDs.
+- Bonuses and extra penalties are gone.
+
+### Retired
+
+`checks.json` gives the reason for each.
+
+| Was | Now |
+|---|---|
+| `C2`, `H2` (old image filters) | `M8`, medium. The old filters still work, and Shopify's CDN serves AVIF and WebP for them too |
+| `M2`, `M4`, `GEO-C1`, `GEO-H2`, `GEO-H3`, `GEO-L1` | Merged into the check they repeated: `S-H5`, `S-C5`, `R-C1`, `M5`, `R-H2`, `AEO-H4` |
+| `S-H4` | `S-L1`, low |
+| `S-H6` | `S-M7`, reversed: it now flags hand-written hreflang |
+| `AEO-C1` (FAQ data) | Retired. [Google removed FAQ rich results](https://developers.google.com/search/updates) in May 2026 |
+| `AEO-H2` (HowTo), `AEO-L2` (speakable), `S-H7` (rel=next/prev) | Retired. Google does not use them for stores |
+| `L3` (unminified files) | Retired. [Shopify minifies them](https://shopify.dev/docs/storefronts/themes/best-practices/performance/platform) |
+| `GEO-L3` (`llms.txt`) | Retired. [Shopify serves it](https://shopify.dev/docs/storefronts/themes/architecture/templates/agents-md-liquid) on every store |
+
+### Examples
+
+The three sample reports used the old scoring. Two are replaced by real scanner output, on Dawn 16.2.0 and on Shopify's archived Timber theme. The legacy 1.0 sample is removed, because Timber covers the same ground.
+
+---
+
+## v2.4.1 — November 2026
+
+**The recommended robots.txt block let AI bots past Shopify's checkout and cart rules. Fixed.**
+
+- The `GEO-C1` RIGHT block (`before-after.md`) and the default recommendation in `seo-aeo-geo-checklist.md` gave each AI crawler its own group containing only `Allow: /`. A crawler obeys only the most specific group that names it, so those bots ignored the `/checkout`, `/cart`, `/admin` and `/account` disallows in Shopify's `User-agent: *` group. Both blocks now put the AI crawlers in one group that repeats the `*` group's rules through `robots.default_groups`.
+- The checklist's default block printed Shopify's groups with `{{ group | newline_to_br | strip_html }}` and appended its own `Sitemap:` line. It now uses the documented `group.user_agent` / `group.rules` / `group.sitemap` loop, which already outputs the sitemap.
+- `GEO-C1` "What to find" still listed `ClaudeBot` among the retrieval bots, a leftover from before v2.3. It now names `Claude-SearchBot` and treats `GPTBot` and `ClaudeBot` as training.
+
+If you applied the v2.3 or v2.4 block, replace it with the one in `before-after.md`.
+
+---
+
+## v2.4 — November 2026
 
 **Installs as a standard Claude Code skill.**
 
