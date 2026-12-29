@@ -229,12 +229,17 @@ Wrong finding? A missed one? Open an issue with the Liquid that caused it. See [
 
 ## Who built this
 
-**Tanuj Rajput** — Shopify developer and founder of [EcomLifters](https://ecomlifters.com), a Shopify development agency. Built custom themes and apps for 32+ brands across India and Canada over 5+ years.
+I'm **Tanuj Rajput**, a senior Shopify developer and product engineer in New Delhi. Since 2021 I've shipped for 62+ brands in 7 countries.
+
+I build Shopify stores, migrations, custom apps and dashboards for commerce brands, and MVPs, web apps and Chrome extensions for founders. You work with me directly, so the person you brief is the person who writes the code.
 
 - Website: [tanujrajput.com](https://tanujrajput.com)
-- X: [@tanujbuilds](https://x.com/tanujbuilds)
-- LinkedIn: [linkedin.com/in/tanuj-rajput](https://www.linkedin.com/in/tanuj-rajput/)
-- Agency: [ecomlifters.com](https://ecomlifters.com)
+- Case studies: [tanujrajput.com/work](https://tanujrajput.com/work)
+- Shopify Partner: [verified listing](https://www.shopify.com/partners/directory/partner/tanuj-dev)
+- My other products: [ClearAudit](https://clearaudit.space), [Chronicle](https://chronicle.tanujrajput.com), [Enough](https://enough.tanujrajput.com), [Alter](https://alter.tanujrajput.com) and [preprompt](https://preprompt.org), which I co-founded
+- Find me on: [X](https://x.com/tanujbuilds), [LinkedIn](https://www.linkedin.com/in/tanuj-rajput/), [Instagram](https://instagram.com/tanuj.builds) and [DEV](https://dev.to/tanuj_rajput)
+
+**Have a project?** [Get in touch](https://tanujrajput.com/contact).
 
 ---
 
